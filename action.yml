@@ -1,0 +1,156 @@
+name: Limier Dependency Review
+description: Run Limier in GitHub Actions with Dependabot metadata, CI summaries, and artifacts.
+
+inputs:
+  limier-version:
+    description: Limier release tag to install, or "latest".
+    required: false
+    default: latest
+  limier-binary:
+    description: Optional local Limier binary path, mainly for action development.
+    required: false
+    default: ""
+  fail-on:
+    description: Comma-separated Limier recommendations that should fail the check.
+    required: false
+    default: block,rerun
+  output-dir:
+    description: Directory where Limier writes report.json, summaries, comments, status.json, and evidence.
+    required: false
+    default: out/limier
+  upload-artifact:
+    description: Upload the Limier output directory as a workflow artifact.
+    required: false
+    default: "true"
+  artifact-name:
+    description: Name for the uploaded Limier artifact.
+    required: false
+    default: limier-report
+  dependency-files-changed:
+    description: Dependency file change signal, one of auto, true, false, or unknown.
+    required: false
+    default: auto
+  dependency-file-regex:
+    description: Extended regular expression for dependency-relevant files when dependency-files-changed is auto.
+    required: false
+    default: '(^|/)(package(-lock)?\.json|requirements\.txt|Cargo\.(toml|lock))$|^\.limier/|^\.github/workflows/(limier|dependency-review).*\.ya?ml$'
+  ecosystem:
+    description: Optional dependency ecosystem override.
+    required: false
+    default: ""
+  package:
+    description: Optional dependency package override.
+    required: false
+    default: ""
+  current:
+    description: Optional baseline dependency version override.
+    required: false
+    default: ""
+  candidate:
+    description: Optional candidate dependency version override.
+    required: false
+    default: ""
+  fixture:
+    description: Optional fixture path or preset passed to limier ci github.
+    required: false
+    default: ""
+  scenario:
+    description: Optional scenario path or preset passed to limier ci github.
+    required: false
+    default: ""
+  rules:
+    description: Optional rules path or preset passed to limier ci github.
+    required: false
+    default: ""
+
+outputs:
+  status:
+    description: Limier CI status, for example ran, not_applicable, or needs_review.
+    value: ${{ steps.run.outputs.status }}
+  operator-recommendation:
+    description: Limier operator recommendation.
+    value: ${{ steps.run.outputs.operator-recommendation }}
+  report-path:
+    description: Path to report.json when Limier ran.
+    value: ${{ steps.run.outputs.report-path }}
+  build-summary-path:
+    description: Path to the rendered GitHub build summary.
+    value: ${{ steps.run.outputs.build-summary-path }}
+  comment-path:
+    description: Path to the rendered GitHub PR comment body.
+    value: ${{ steps.run.outputs.comment-path }}
+  status-path:
+    description: Path to status.json.
+    value: ${{ steps.run.outputs.status-path }}
+  policy-exit-code:
+    description: Exit code after applying the fail-on policy.
+    value: ${{ steps.run.outputs.policy-exit-code }}
+
+runs:
+  using: composite
+  steps:
+    - name: Detect dependency-relevant files
+      id: dependency-files
+      shell: bash
+      run: "$GITHUB_ACTION_PATH/scripts/detect-dependency-files.sh"
+      env:
+        DEPENDENCY_FILES_CHANGED: ${{ inputs.dependency-files-changed }}
+        DEPENDENCY_FILE_REGEX: ${{ inputs.dependency-file-regex }}
+        GITHUB_EVENT_NAME: ${{ github.event_name }}
+        PULL_REQUEST_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+
+    - name: Fetch Dependabot metadata
+      id: metadata
+      if: ${{ github.event.pull_request.user.login == 'dependabot[bot]' }}
+      continue-on-error: true
+      uses: dependabot/fetch-metadata@v2
+      with:
+        github-token: ${{ github.token }}
+
+    - name: Install Limier
+      shell: bash
+      run: "$GITHUB_ACTION_PATH/scripts/install-limier.sh"
+      env:
+        LIMIER_VERSION: ${{ inputs.limier-version }}
+        LIMIER_BINARY: ${{ inputs.limier-binary }}
+
+    - name: Run Limier
+      id: run
+      shell: bash
+      run: "$GITHUB_ACTION_PATH/scripts/run-limier.sh"
+      env:
+        OUTPUT_DIR: ${{ inputs.output-dir }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        LIMIER_CI_ECOSYSTEM: ${{ inputs.ecosystem }}
+        LIMIER_CI_PACKAGE: ${{ inputs.package }}
+        LIMIER_CI_CURRENT: ${{ inputs.current }}
+        LIMIER_CI_CANDIDATE: ${{ inputs.candidate }}
+        LIMIER_CI_DEPENDENCY_FILES_CHANGED: ${{ steps.dependency-files.outputs.changed }}
+        FIXTURE: ${{ inputs.fixture }}
+        SCENARIO: ${{ inputs.scenario }}
+        RULES: ${{ inputs.rules }}
+        DEPENDABOT_PACKAGE_ECOSYSTEM: ${{ steps.metadata.outputs.package-ecosystem }}
+        DEPENDABOT_DEPENDENCY_NAMES: ${{ steps.metadata.outputs.dependency-names }}
+        DEPENDABOT_PREVIOUS_VERSION: ${{ steps.metadata.outputs.previous-version }}
+        DEPENDABOT_NEW_VERSION: ${{ steps.metadata.outputs.new-version }}
+        DEPENDABOT_METADATA_OUTCOME: ${{ steps.metadata.outcome }}
+
+    - name: Publish Limier summary
+      if: always()
+      shell: bash
+      env:
+        LIMIER_OUTPUT_DIR: ${{ inputs.output-dir }}
+      run: |
+        summary_path="${LIMIER_OUTPUT_DIR}/build-summary.md"
+        if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -f "$summary_path" ]; then
+          cat "$summary_path" >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+    - name: Upload Limier artifact
+      if: always() && inputs.upload-artifact == 'true'
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: ${{ inputs.output-dir }}
+        if-no-files-found: warn
+        retention-days: 14

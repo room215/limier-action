@@ -1,0 +1,89 @@
+name: Limier PR Comment
+description: Download a Limier artifact from a workflow_run and upsert the rendered PR comment.
+
+inputs:
+  artifact-name:
+    description: Name of the Limier artifact to download.
+    required: false
+    default: limier-report
+  path:
+    description: Directory where the artifact should be downloaded.
+    required: false
+    default: limier-report
+  run-id:
+    description: Workflow run id that produced the Limier artifact.
+    required: true
+  github-token:
+    description: GitHub token with actions:read and pull-requests:write.
+    required: true
+  marker:
+    description: Hidden marker used to find and update the existing comment.
+    required: false
+    default: "<!-- limier-report -->"
+
+runs:
+  using: composite
+  steps:
+    - name: Download Limier artifact
+      uses: actions/download-artifact@v4
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: ${{ inputs.path }}
+        github-token: ${{ inputs.github-token }}
+        run-id: ${{ inputs.run-id }}
+
+    - name: Post or update PR comment
+      uses: actions/github-script@v7
+      env:
+        LIMIER_ARTIFACT_PATH: ${{ inputs.path }}
+        LIMIER_MARKER: ${{ inputs.marker }}
+      with:
+        github-token: ${{ inputs.github-token }}
+        script: |
+          const fs = require('fs');
+          const path = require('path');
+
+          const root = process.env.LIMIER_ARTIFACT_PATH;
+          const marker = process.env.LIMIER_MARKER;
+          const prPath = path.join(root, 'pr.txt');
+          const commentPath = path.join(root, 'comment.md');
+
+          if (!fs.existsSync(prPath) || !fs.existsSync(commentPath)) {
+            core.info('Limier artifact does not contain pr.txt and comment.md; nothing to comment on.');
+            return;
+          }
+
+          const prNumber = Number(fs.readFileSync(prPath, 'utf8').trim());
+          if (!Number.isInteger(prNumber) || prNumber <= 0) {
+            core.info(`Invalid Limier PR number: ${prNumber}`);
+            return;
+          }
+
+          const workflowRunPrs = context.payload.workflow_run?.pull_requests ?? [];
+          const expectedPrNumbers = workflowRunPrs
+            .map(pr => Number(pr.number))
+            .filter(number => Number.isInteger(number) && number > 0);
+          if (!expectedPrNumbers.includes(prNumber)) {
+            core.setFailed(`Limier artifact PR number ${prNumber} does not match this workflow_run payload.`);
+            return;
+          }
+
+          const body = fs.readFileSync(commentPath, 'utf8');
+          const payload = `${marker}\n${body}`;
+          const { owner, repo } = context.repo;
+
+          const existing = await github.paginate(
+            github.rest.issues.listComments,
+            { owner, repo, issue_number: prNumber, per_page: 100 }
+          );
+          const prior = existing.find(comment => comment.body && comment.body.includes(marker));
+
+          if (prior) {
+            await github.rest.issues.updateComment({
+              owner, repo, comment_id: prior.id, body: payload,
+            });
+          } else {
+            await github.rest.issues.createComment({
+              owner, repo, issue_number: prNumber, body: payload,
+            });
+          }
