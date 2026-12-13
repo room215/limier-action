@@ -38,19 +38,19 @@ jobs:
         uses: room215/limier-action@v1
 ```
 
-Pin the action reference to the major version you trust, or to a specific commit SHA for maximum reproducibility. This Action targets Limier's current telemetry contract (`v0.2.0` and later) and does not support older binaries that predate `--telemetry-mode`. Pin `limier-version` (for example `v0.2.2`) when you need binary-level reproducibility.
+Pin the action reference to the major version you trust, or to a specific commit SHA for maximum reproducibility. This Action targets Limier's current telemetry contract (`v0.2.0` and later) and does not support older binaries that predate `--telemetry-mode`. Pin `limier-version` (for example `v0.2.3`) when you need binary-level reproducibility.
 
 ## Install Integrity
 
 The installer verifies the downloaded Limier release archive against the release's `SHA256SUMS` manifest by default before extracting it.
 
-Use `limier-sha256` when you want to pin an explicit archive digest (for example, `limier_v0.2.2_linux_amd64.tar.gz`):
+Use `limier-sha256` when you want to pin an explicit archive digest (for example, `limier_v0.2.3_linux_amd64.tar.gz`):
 
 ```yaml
 - uses: room215/limier-action@v1
   with:
-    limier-version: "v0.2.2"
-    limier-sha256: "1ece419b72506139d2d8c6570b0b143a1379b6434457bd192329e47dd722c054"
+    limier-version: "v0.2.3"
+    limier-sha256: "da8e2002742ebc26b0ff671b763576290843fb36623d79fde6374d6021b91733"
 ```
 
 `require-checksum` defaults to `"true"`, so installation fails unless the archive is verified either by `limier-sha256` or by a checksum manifest attached to the Limier release. Set `require-checksum: "false"` only if you intentionally use a custom release without checksum manifests.
