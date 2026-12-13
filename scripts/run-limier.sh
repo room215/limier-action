@@ -2,7 +2,7 @@
 set -euo pipefail
 
 output_dir="${OUTPUT_DIR:-out/limier}"
-fail_on="${FAIL_ON-block,rerun}"
+fail_on="${FAIL_ON:-block,rerun}"
 telemetry_mode="$(printf "%s" "${TELEMETRY_MODE:-required}" | tr '[:upper:]' '[:lower:]')"
 run_as_root="$(printf "%s" "${TELEMETRY_RUN_AS_ROOT:-false}" | tr '[:upper:]' '[:lower:]')"
 
@@ -47,6 +47,7 @@ if [ "$run_as_root" = false ]; then
 fi
 
 limier_path="$(command -v limier)"
+mkdir -p "$output_dir"
 if [ -n "${GITHUB_OUTPUT:-}" ] && [ ! -e "$GITHUB_OUTPUT" ]; then
   : >> "$GITHUB_OUTPUT"
 fi

@@ -104,7 +104,7 @@ download_checksum_manifest() {
   local url
 
   for url in "${candidates[@]}"; do
-    if curl -fsSL --retry=3 --retry-delay=2 "$url" -o "$manifest_path"; then
+    if curl -fsSL --retry 3 --retry-delay 2 "$url" -o "$manifest_path"; then
       return 0
     fi
   done
@@ -114,7 +114,7 @@ download_checksum_manifest() {
 
 resolve_latest_version() {
   local effective_url tag
-  effective_url="$(curl -fsSLI --retry=3 --retry-delay=2 -o /dev/null -w '%{url_effective}' https://github.com/room215/limier/releases/latest 2>/dev/null || true)"
+  effective_url="$(curl -fsSLI --retry 3 --retry-delay 2 -o /dev/null -w '%{url_effective}' https://github.com/room215/limier/releases/latest 2>/dev/null || true)"
   case "$effective_url" in
     */releases/tag/*)
       tag="${effective_url##*/releases/tag/}"
@@ -125,7 +125,7 @@ resolve_latest_version() {
       ;;
   esac
 
-  local curl_args=(-fsSL --retry=3 --retry-delay=2)
+  local curl_args=(-fsSL --retry 3 --retry-delay 2)
   if [ -n "${GITHUB_TOKEN:-}" ]; then
     curl_args+=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
   fi
@@ -202,7 +202,7 @@ else
   extract_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/limier-extract.XXXXXX")"
   cleanup_paths+=("$tmp" "$extract_dir")
 
-  curl -fsSL --retry=3 --retry-delay=2 "$url" -o "$tmp"
+  curl -fsSL --retry 3 --retry-delay 2 "$url" -o "$tmp"
   verify_archive_checksum "$tmp" "$archive" "$release_url" "$version" "$require_checksum"
 
   tar -xzf "$tmp" -C "$extract_dir"

@@ -380,6 +380,13 @@ while [ "$#" -gt 0 ]; do
     -H)
       shift 2
       ;;
+    --retry | --retry-delay)
+      shift 2
+      ;;
+    --retry=* | --retry-delay=*)
+      echo "option $1: is unknown" >&2
+      exit 2
+      ;;
     -*)
       shift
       ;;
