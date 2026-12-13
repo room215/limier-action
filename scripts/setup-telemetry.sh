@@ -53,7 +53,7 @@ if ! command -v bpftrace >/dev/null 2>&1; then
   fi
 
   sudo -n apt-get update
-  sudo -n apt-get install --yes bpftrace
+  sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends bpftrace
 fi
 
 if ! run_privileged bpftrace --info >/dev/null; then

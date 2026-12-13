@@ -76,7 +76,21 @@ runs:
             github.rest.issues.listComments,
             { owner, repo, issue_number: prNumber, per_page: 100 }
           );
-          const prior = existing.find(comment => comment.body && comment.body.includes(marker));
+          let viewerLogin = null;
+          try {
+            const { data: viewer } = await github.rest.users.getAuthenticated();
+            viewerLogin = viewer?.login ?? null;
+          } catch (_) {
+            // Expected with installation tokens such as GITHUB_TOKEN.
+          }
+
+          const prior = existing.find(
+            comment =>
+              comment.body &&
+              comment.body.includes(marker) &&
+              comment.user &&
+              (comment.user.type === 'Bot' || (viewerLogin && comment.user.login === viewerLogin))
+          );
 
           if (prior) {
             await github.rest.issues.updateComment({
