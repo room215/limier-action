@@ -45,7 +45,7 @@ inputs:
   dependency-file-regex:
     description: Extended regular expression for dependency-relevant files when dependency-files-changed is auto.
     required: false
-    default: '(^|/)(package(-lock)?\.json|requirements\.txt|Cargo\.(toml|lock))$|^\.limier/|^\.github/workflows/(limier|dependency-review).*\.ya?ml$'
+    default: '(^|/)(package(-lock)?\.json|yarn\.lock|pnpm-lock\.yaml|requirements([^/]*)\.txt|pyproject\.toml|poetry\.lock|Pipfile(\.lock)?|Cargo\.(toml|lock))$|^\.limier/|^\.github/workflows/(limier|dependency-review).*\.ya?ml$'
   ecosystem:
     description: Optional dependency ecosystem override.
     required: false
@@ -130,9 +130,19 @@ runs:
         LIMIER_BINARY: ${{ inputs.limier-binary }}
         LIMIER_SHA256: ${{ inputs.limier-sha256 }}
         LIMIER_REQUIRE_CHECKSUM: ${{ inputs.require-checksum }}
+        GITHUB_TOKEN: ${{ github.token }}
 
     - name: Set up Limier telemetry
       id: telemetry
+      if: >-
+        ${{
+          steps.dependency-files.outputs.changed != 'false' ||
+          github.event.pull_request.user.login == 'dependabot[bot]' ||
+          inputs.ecosystem != '' ||
+          inputs.package != '' ||
+          inputs.current != '' ||
+          inputs.candidate != ''
+        }}
       shell: bash
       run: "$GITHUB_ACTION_PATH/scripts/setup-telemetry.sh"
       env:

@@ -108,17 +108,37 @@ test_detect_dependency_files_auto_from_git_diff() {
   git -C "$repo" add package.json
   git -C "$repo" commit -q -m dependency-change
 
+  local default_regex
+  default_regex='(^|/)(package(-lock)?\.json|yarn\.lock|pnpm-lock\.yaml|requirements([^/]*)\.txt|pyproject\.toml|poetry\.lock|Pipfile(\.lock)?|Cargo\.(toml|lock))$|^\.limier/|^\.github/workflows/(limier|dependency-review).*\.ya?ml$'
+
   out="$repo/github_output_dep"
   (
     cd "$repo"
     GITHUB_OUTPUT="$out" \
       DEPENDENCY_FILES_CHANGED=auto \
-      DEPENDENCY_FILE_REGEX='(^|/)(package(-lock)?\.json|requirements\.txt|Cargo\.(toml|lock))$' \
+      DEPENDENCY_FILE_REGEX="$default_regex" \
       GITHUB_EVENT_NAME=pull_request \
       PULL_REQUEST_BASE_SHA="$base" \
       bash "$ROOT/scripts/detect-dependency-files.sh"
   )
   assert_eq "changed=true" "$(cat "$out")" "dependency file diff"
+
+  git -C "$repo" reset -q --hard "$base"
+  printf '[project]\nname = "demo"\n' >"$repo/pyproject.toml"
+  git -C "$repo" add pyproject.toml
+  git -C "$repo" commit -q -m pyproject-change
+
+  out="$repo/github_output_pyproject"
+  (
+    cd "$repo"
+    GITHUB_OUTPUT="$out" \
+      DEPENDENCY_FILES_CHANGED=auto \
+      DEPENDENCY_FILE_REGEX="$default_regex" \
+      GITHUB_EVENT_NAME=pull_request \
+      PULL_REQUEST_BASE_SHA="$base" \
+      bash "$ROOT/scripts/detect-dependency-files.sh"
+  )
+  assert_eq "changed=true" "$(cat "$out")" "pyproject.toml dependency diff"
 
   git -C "$repo" reset -q --hard "$base"
   mkdir -p "$repo/docs"
@@ -131,7 +151,7 @@ test_detect_dependency_files_auto_from_git_diff() {
     cd "$repo"
     GITHUB_OUTPUT="$out" \
       DEPENDENCY_FILES_CHANGED=auto \
-      DEPENDENCY_FILE_REGEX='(^|/)(package(-lock)?\.json|requirements\.txt|Cargo\.(toml|lock))$' \
+      DEPENDENCY_FILE_REGEX="$default_regex" \
       GITHUB_EVENT_NAME=pull_request \
       PULL_REQUEST_BASE_SHA="$base" \
       bash "$ROOT/scripts/detect-dependency-files.sh"
@@ -200,21 +220,34 @@ EOF
 }
 
 test_run_limier_preserves_required_ci_environment_under_sudo() {
-  local tmp bin args_file output_value
+  local tmp bin args_file output_value log_value docker_value chown_log
 
   tmp="$(mktemp -d "$TEST_TMP_ROOT/run-limier-root.XXXXXX")"
   bin="$tmp/bin"
   args_file="$tmp/args"
   output_value="$tmp/github_output_value"
+  log_value="$tmp/log_level_value"
+  docker_value="$tmp/docker_host_value"
+  chown_log="$tmp/chown_log"
   mkdir -p "$bin"
 
   cat >"$bin/limier" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
+mkdir -p "$tmp/out"
 printf "%s\n" "\$@" >"$args_file"
 printf "%s\n" "\${GITHUB_OUTPUT:-}" >"$output_value"
+printf "%s\n" "\${LIMIER_LOG_LEVEL:-}" >"$log_value"
+printf "%s\n" "\${DOCKER_HOST:-}" >"$docker_value"
 EOF
   chmod +x "$bin/limier"
+
+  cat >"$bin/chown" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+printf "%s\n" "\$*" >"$chown_log"
+EOF
+  chmod +x "$bin/chown"
 
   cat >"$bin/sudo" <<'EOF'
 #!/usr/bin/env bash
@@ -228,14 +261,20 @@ EOF
   chmod +x "$bin/sudo"
 
   PATH="$bin:$PATH" \
+    OUTPUT_DIR="$tmp/out" \
     TELEMETRY_MODE=required \
     TELEMETRY_RUN_AS_ROOT=true \
     GITHUB_OUTPUT="$tmp/github_output" \
+    LIMIER_LOG_LEVEL=debug \
+    DOCKER_HOST=unix:///custom/docker.sock \
     bash "$ROOT/scripts/run-limier.sh"
 
   assert_file_contains "$args_file" "--telemetry-mode"
   assert_file_contains "$args_file" "required"
   assert_eq "$tmp/github_output" "$(cat "$output_value")" "root GITHUB_OUTPUT"
+  assert_eq "debug" "$(cat "$log_value")" "root LIMIER_LOG_LEVEL"
+  assert_eq "unix:///custom/docker.sock" "$(cat "$docker_value")" "root DOCKER_HOST"
+  assert_file_contains "$chown_log" "$tmp/out"
 }
 
 test_setup_telemetry_off_skips_host_setup() {
@@ -327,10 +366,18 @@ set -euo pipefail
 
 out=""
 url=""
+write_out=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     -o)
       out="$2"
+      shift 2
+      ;;
+    -w)
+      write_out="$2"
+      shift 2
+      ;;
+    -H)
       shift 2
       ;;
     -*)
@@ -343,6 +390,10 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+if [ -n "${CURL_LOG:-}" ]; then
+  printf "%s\n" "$url" >>"$CURL_LOG"
+fi
+
 write_payload() {
   if [ -n "$out" ]; then
     cp "$1" "$out"
@@ -352,7 +403,14 @@ write_payload() {
 }
 
 case "$url" in
-  https://github.com/room215/limier/releases/download/v1.2.3/checksums.txt)
+  https://github.com/room215/limier/releases/latest)
+    if [ "$write_out" = "%{url_effective}" ]; then
+      printf "https://github.com/room215/limier/releases/tag/v1.2.3"
+      exit 0
+    fi
+    exit 22
+    ;;
+  https://github.com/room215/limier/releases/download/v1.2.3/SHA256SUMS)
     write_payload "${FAKE_CHECKSUMS:?}"
     ;;
   https://github.com/room215/limier/releases/download/v1.2.3/*.tar.gz)
@@ -367,15 +425,23 @@ EOF
 
   PATH="$bin:$PATH" \
     RUNNER_TEMP="$tmp/runner" \
-    LIMIER_VERSION=1.2.3 \
+    LIMIER_VERSION=latest \
     LIMIER_REQUIRE_CHECKSUM=true \
     FAKE_ARCHIVE="$archive_path" \
     FAKE_CHECKSUMS="$manifest" \
+    CURL_LOG="$tmp/curl.log" \
     bash "$ROOT/scripts/install-limier.sh" >"$tmp/stdout"
 
   installed="$tmp/runner/limier-action/bin/limier"
   [ -x "$installed" ] || fail "installed remote limier is not executable"
   assert_file_contains "$tmp/stdout" "limier test-remote"
+  assert_file_contains "$tmp/curl.log" "https://github.com/room215/limier/releases/download/v1.2.3/SHA256SUMS"
+  if grep -Fq "api.github.com" "$tmp/curl.log"; then
+    fail "latest resolution unexpectedly fell back to rate-limited api.github.com"
+  fi
+  if grep -Fq "checksums.txt" "$tmp/curl.log"; then
+    fail "checksum download should try SHA256SUMS first without 404 probes"
+  fi
 }
 
 run_case "detect explicit dependency-file values" test_detect_dependency_files_explicit_values

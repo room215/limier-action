@@ -97,19 +97,41 @@ download_checksum_manifest() {
   local version="$2"
   local manifest_path="$3"
   local candidates=(
+    "$release_url/SHA256SUMS"
     "$release_url/checksums.txt"
     "$release_url/limier_${version}_checksums.txt"
-    "$release_url/SHA256SUMS"
   )
   local url
 
   for url in "${candidates[@]}"; do
-    if curl -fsSL "$url" -o "$manifest_path"; then
+    if curl -fsSL --retry=3 --retry-delay=2 "$url" -o "$manifest_path"; then
       return 0
     fi
   done
 
   return 1
+}
+
+resolve_latest_version() {
+  local effective_url tag
+  effective_url="$(curl -fsSLI --retry=3 --retry-delay=2 -o /dev/null -w '%{url_effective}' https://github.com/room215/limier/releases/latest 2>/dev/null || true)"
+  case "$effective_url" in
+    */releases/tag/*)
+      tag="${effective_url##*/releases/tag/}"
+      if [ -n "$tag" ]; then
+        printf "%s\n" "$tag"
+        return 0
+      fi
+      ;;
+  esac
+
+  local curl_args=(-fsSL --retry=3 --retry-delay=2)
+  if [ -n "${GITHUB_TOKEN:-}" ]; then
+    curl_args+=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
+  fi
+  curl "${curl_args[@]}" https://api.github.com/repos/room215/limier/releases/latest |
+    sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' |
+    head -n 1
 }
 
 verify_archive_checksum() {
@@ -154,11 +176,7 @@ else
   require_checksum="$(bool_input "${LIMIER_REQUIRE_CHECKSUM:-false}" "require-checksum")"
   version="$(normalize_version "${LIMIER_VERSION:-latest}")"
   if [ "$version" = "latest" ]; then
-    version="$(
-      curl -fsSL https://api.github.com/repos/room215/limier/releases/latest |
-        sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' |
-        head -n 1
-    )"
+    version="$(resolve_latest_version)"
   fi
 
   if [ -z "$version" ]; then
@@ -184,7 +202,7 @@ else
   extract_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/limier-extract.XXXXXX")"
   cleanup_paths+=("$tmp" "$extract_dir")
 
-  curl -fsSL "$url" -o "$tmp"
+  curl -fsSL --retry=3 --retry-delay=2 "$url" -o "$tmp"
   verify_archive_checksum "$tmp" "$archive" "$release_url" "$version" "$require_checksum"
 
   tar -xzf "$tmp" -C "$extract_dir"

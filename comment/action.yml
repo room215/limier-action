@@ -76,7 +76,13 @@ runs:
             github.rest.issues.listComments,
             { owner, repo, issue_number: prNumber, per_page: 100 }
           );
-          const prior = existing.find(comment => comment.body && comment.body.includes(marker));
+          const prior = existing.find(
+            comment =>
+              comment.body &&
+              comment.body.includes(marker) &&
+              comment.user &&
+              comment.user.type === 'Bot'
+          );
 
           if (prior) {
             await github.rest.issues.updateComment({

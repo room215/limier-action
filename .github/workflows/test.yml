@@ -5,9 +5,17 @@ on:
   push:
     branches: [main]
 
+concurrency:
+  group: test-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
 jobs:
   shell:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
       - name: Check shell scripts
@@ -17,6 +25,7 @@ jobs:
 
   action-smoke:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
       - name: Create fake Limier binary
@@ -38,13 +47,10 @@ jobs:
             echo "unexpected Limier command: $*" >&2
             exit 64
           fi
-          if [ "$(id -u)" -ne 0 ]; then
-            echo "required telemetry smoke did not run Limier with elevated privileges" >&2
-            exit 64
-          fi
 
           output_dir="out/limier"
           telemetry_mode=""
+          dep_files_changed=""
           while [ "$#" -gt 0 ]; do
             case "$1" in
               --output-dir)
@@ -55,11 +61,44 @@ jobs:
                 telemetry_mode="$2"
                 shift 2
                 ;;
+              --dependency-files-changed)
+                dep_files_changed="$2"
+                shift 2
+                ;;
               *)
                 shift
                 ;;
             esac
           done
+
+          if [ "$dep_files_changed" = "false" ]; then
+            if [ "$(id -u)" -eq 0 ]; then
+              echo "non-dependency PR unexpectedly ran Limier as root" >&2
+              exit 64
+            fi
+            mkdir -p "$output_dir"
+            printf "# Limier Build Summary\n\n- Status: \`not_applicable\`\n" > "$output_dir/build-summary.md"
+            printf "# Limier Summary\n" > "$output_dir/summary.md"
+            printf "# Limier Comment\n" > "$output_dir/comment.md"
+            printf '{"status":"not_applicable","operator_recommendation":"good_to_go","policy_exit_code":0}\n' > "$output_dir/status.json"
+            if [ -n "${GITHUB_OUTPUT:-}" ]; then
+              {
+                echo "status=not_applicable"
+                echo "operator-recommendation=good_to_go"
+                echo "build-summary-path=$output_dir/build-summary.md"
+                echo "summary-path=$output_dir/summary.md"
+                echo "comment-path=$output_dir/comment.md"
+                echo "status-path=$output_dir/status.json"
+                echo "policy-exit-code=0"
+              } >> "$GITHUB_OUTPUT"
+            fi
+            exit 0
+          fi
+
+          if [ "$(id -u)" -ne 0 ]; then
+            echo "required telemetry smoke did not run Limier with elevated privileges" >&2
+            exit 64
+          fi
 
           if [ "$telemetry_mode" != required ]; then
             echo "telemetry mode = $telemetry_mode, want required" >&2
@@ -109,3 +148,18 @@ jobs:
           test -f out/limier-smoke/summary.md
           test -f out/limier-smoke/comment.md
           test -f out/limier-smoke/status.json
+      - name: Run local action for non-dependency PR
+        id: limier-skip
+        uses: ./
+        with:
+          limier-binary: ${{ steps.fake-limier.outputs.path }}
+          dependency-files-changed: "false"
+          upload-artifact: "false"
+          output-dir: out/limier-skip
+      - name: Assert non-dependency PR skipped root telemetry
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${{ steps.limier-skip.outputs.status }}" = "not_applicable"
+          test "${{ steps.limier-skip.outputs.operator-recommendation }}" = "good_to_go"
+          test -f out/limier-skip/status.json

@@ -33,8 +33,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
 
       - name: Run Limier dependency review
         uses: room215/limier-action@v1
@@ -92,7 +90,12 @@ The default detector treats these paths as dependency-relevant:
 
 - `package.json`
 - `package-lock.json`
-- `requirements.txt`
+- `yarn.lock`
+- `pnpm-lock.yaml`
+- `requirements*.txt`
+- `pyproject.toml`
+- `poetry.lock`
+- `Pipfile`, `Pipfile.lock`
 - `Cargo.toml`
 - `Cargo.lock`
 - `.limier/**`
@@ -101,7 +104,9 @@ The default detector treats these paths as dependency-relevant:
 - `.github/workflows/dependency-review*.yml`
 - `.github/workflows/dependency-review*.yaml`
 
-When no dependency-relevant file changed and no dependency metadata was supplied, Limier writes a `not_applicable` result and exits successfully. When dependency-relevant files changed but no safe baseline/candidate pair is available, Limier writes `needs_review`.
+Default shallow `actions/checkout@v6` works automatically because the detector fetches the pull request base commit on demand when needed.
+
+When no dependency-relevant file changed and no dependency metadata was supplied, the action skips host telemetry setup, writes a `not_applicable` result, and exits successfully. When dependency-relevant files changed but no safe baseline/candidate pair is available, Limier writes `needs_review`.
 
 Set `dependency-files-changed` explicitly when your own workflow has already classified the change:
 

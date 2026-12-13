@@ -2,7 +2,7 @@
 set -euo pipefail
 
 output_dir="${OUTPUT_DIR:-out/limier}"
-fail_on="${FAIL_ON:-block,rerun}"
+fail_on="${FAIL_ON-block,rerun}"
 telemetry_mode="$(printf "%s" "${TELEMETRY_MODE:-required}" | tr '[:upper:]' '[:lower:]')"
 run_as_root="$(printf "%s" "${TELEMETRY_RUN_AS_ROOT:-false}" | tr '[:upper:]' '[:lower:]')"
 
@@ -47,6 +47,10 @@ if [ "$run_as_root" = false ]; then
 fi
 
 limier_path="$(command -v limier)"
+if [ -n "${GITHUB_OUTPUT:-}" ] && [ ! -e "$GITHUB_OUTPUT" ]; then
+  : >> "$GITHUB_OUTPUT"
+fi
+
 root_env=()
 for name in \
   GITHUB_ACTIONS \
@@ -56,10 +60,30 @@ for name in \
   DEPENDABOT_DEPENDENCY_NAMES \
   DEPENDABOT_PREVIOUS_VERSION \
   DEPENDABOT_NEW_VERSION \
-  DEPENDABOT_METADATA_OUTCOME; do
+  DEPENDABOT_METADATA_OUTCOME \
+  LIMIER_LOG_LEVEL \
+  LIMIER_LOG_FORMAT \
+  LIMIER_WORKSPACE_DIR \
+  DOCKER_HOST \
+  DOCKER_CONFIG \
+  HTTP_PROXY \
+  HTTPS_PROXY \
+  NO_PROXY \
+  http_proxy \
+  https_proxy \
+  no_proxy \
+  SSL_CERT_FILE \
+  TMPDIR; do
   if [ -n "${!name+x}" ]; then
     root_env+=("$name=${!name}")
   fi
 done
 
-sudo -n env "${root_env[@]}" "$limier_path" "${args[@]}"
+run_status=0
+sudo -n env "${root_env[@]}" "$limier_path" "${args[@]}" || run_status=$?
+
+if [ -e "$output_dir" ]; then
+  sudo -n chown -R "$(id -u):$(id -g)" "$output_dir" || true
+fi
+
+exit "$run_status"
