@@ -173,7 +173,7 @@ verify_archive_checksum() {
 if [ -n "${LIMIER_BINARY:-}" ]; then
   install -m 0755 "$LIMIER_BINARY" "$tool_dir/limier"
 else
-  require_checksum="$(bool_input "${LIMIER_REQUIRE_CHECKSUM:-false}" "require-checksum")"
+  require_checksum="$(bool_input "${LIMIER_REQUIRE_CHECKSUM:-true}" "require-checksum")"
   version="$(normalize_version "${LIMIER_VERSION:-latest}")"
   if [ "$version" = "latest" ]; then
     version="$(resolve_latest_version)"

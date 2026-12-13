@@ -451,6 +451,73 @@ EOF
   fi
 }
 
+test_install_limier_requires_checksum_by_default() {
+  local tmp platform version archive archive_path build_dir bin err
+
+  tmp="$(mktemp -d "$TEST_TMP_ROOT/install-no-checksum.XXXXXX")"
+  platform="$(platform_suffix)"
+  version=v1.2.3
+  archive="limier_${version}_${platform}.tar.gz"
+  archive_path="$tmp/$archive"
+  build_dir="$tmp/build"
+  bin="$tmp/bin"
+  err="$tmp/stderr"
+  mkdir -p "$build_dir" "$bin"
+
+  cat >"$build_dir/limier" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+  chmod +x "$build_dir/limier"
+  tar -C "$build_dir" -czf "$archive_path" limier
+
+  cat >"$bin/curl" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+out=""
+url=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o)
+      out="$2"
+      shift 2
+      ;;
+    -H | -w | --retry | --retry-delay)
+      shift 2
+      ;;
+    -*)
+      shift
+      ;;
+    *)
+      url="$1"
+      shift
+      ;;
+  esac
+done
+
+case "$url" in
+  https://github.com/room215/limier/releases/download/v1.2.3/*.tar.gz)
+    cp "${FAKE_ARCHIVE:?}" "$out"
+    ;;
+  *)
+    exit 22
+    ;;
+esac
+EOF
+  chmod +x "$bin/curl"
+
+  if PATH="$bin:$PATH" \
+    RUNNER_TEMP="$tmp/runner" \
+    LIMIER_VERSION=v1.2.3 \
+    FAKE_ARCHIVE="$archive_path" \
+    bash "$ROOT/scripts/install-limier.sh" >/dev/null 2>"$err"; then
+    fail "install unexpectedly succeeded without checksum manifest when require-checksum defaulted to true"
+  fi
+
+  assert_file_contains "$err" "Unable to verify Limier archive"
+}
+
 run_case "detect explicit dependency-file values" test_detect_dependency_files_explicit_values
 run_case "detect rejects invalid dependency-file value" test_detect_dependency_files_rejects_invalid_value
 run_case "detect auto mode from git diff" test_detect_dependency_files_auto_from_git_diff
@@ -460,5 +527,6 @@ run_case "telemetry off skips host setup" test_setup_telemetry_off_skips_host_se
 run_case "telemetry rejects unknown mode" test_setup_telemetry_rejects_unknown_mode
 run_case "install uses local binary override" test_install_limier_uses_local_binary_override
 run_case "install verifies release checksum manifest" test_install_limier_verifies_release_checksum_manifest
+run_case "install requires checksum by default" test_install_limier_requires_checksum_by_default
 
 printf "all tests passed\n"
