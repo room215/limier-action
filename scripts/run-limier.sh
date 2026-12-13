@@ -3,8 +3,19 @@ set -euo pipefail
 
 output_dir="${OUTPUT_DIR:-out/limier}"
 fail_on="${FAIL_ON:-block,rerun}"
+telemetry_mode="$(printf "%s" "${TELEMETRY_MODE:-required}" | tr '[:upper:]' '[:lower:]')"
+run_as_root="$(printf "%s" "${TELEMETRY_RUN_AS_ROOT:-false}" | tr '[:upper:]' '[:lower:]')"
 
-args=(ci github --output-dir "$output_dir" --fail-on "$fail_on")
+case "$telemetry_mode" in
+  required | off) ;;
+  *) echo "Unsupported telemetry mode: $telemetry_mode; use required or off" >&2; exit 1 ;;
+esac
+case "$run_as_root" in
+  true | false) ;;
+  *) echo "Unsupported telemetry privilege value: $run_as_root; use true or false" >&2; exit 1 ;;
+esac
+
+args=(ci github --output-dir "$output_dir" --fail-on "$fail_on" --telemetry-mode "$telemetry_mode")
 
 if [ -n "${LIMIER_CI_DEPENDENCY_FILES_CHANGED:-}" ]; then
   args+=(--dependency-files-changed "$LIMIER_CI_DEPENDENCY_FILES_CHANGED")
@@ -31,4 +42,24 @@ if [ -n "${RULES:-}" ]; then
   args+=(--rules "$RULES")
 fi
 
-limier "${args[@]}"
+if [ "$run_as_root" = false ]; then
+  exec limier "${args[@]}"
+fi
+
+limier_path="$(command -v limier)"
+root_env=()
+for name in \
+  GITHUB_ACTIONS \
+  GITHUB_EVENT_PATH \
+  GITHUB_OUTPUT \
+  DEPENDABOT_PACKAGE_ECOSYSTEM \
+  DEPENDABOT_DEPENDENCY_NAMES \
+  DEPENDABOT_PREVIOUS_VERSION \
+  DEPENDABOT_NEW_VERSION \
+  DEPENDABOT_METADATA_OUTCOME; do
+  if [ -n "${!name+x}" ]; then
+    root_env+=("$name=${!name}")
+  fi
+done
+
+sudo -n env "${root_env[@]}" "$limier_path" "${args[@]}"

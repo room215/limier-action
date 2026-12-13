@@ -5,6 +5,7 @@ Run Limier in GitHub Actions with a Dependabot-friendly dependency review workfl
 The action packages the GitHub-specific work around `limier ci github`:
 
 - installs the selected Limier release
+- prepares required kernel telemetry on GitHub-hosted Ubuntu runners
 - detects dependency-relevant pull request changes
 - maps `dependabot/fetch-metadata` outputs into Limier's metadata contract
 - publishes `out/limier/build-summary.md` to the workflow summary
@@ -31,7 +32,7 @@ jobs:
     name: dependency-review
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 0
 
@@ -39,12 +40,30 @@ jobs:
         uses: room215/limier-action@v1
 ```
 
-Pin the action reference to the major version you trust, or to a specific commit SHA for maximum reproducibility. The action installs the latest Limier release by default. Set `limier-version` when you need a specific Limier binary version.
+Pin the action reference to the major version you trust, or to a specific commit SHA for maximum reproducibility. This Action targets Limier's current telemetry contract (`v0.2.0` and later) and does not support older binaries that predate `--telemetry-mode`. Pin `limier-version` (for example `v0.2.0`) when you need binary-level reproducibility.
+
+## Install Integrity
+
+The installer can verify the downloaded Limier release archive before extracting it.
+
+Use `limier-sha256` when you know the expected archive digest (for example, `limier_v0.2.0_linux_amd64.tar.gz`):
+
+```yaml
+- uses: room215/limier-action@v1
+  with:
+    limier-version: "v0.2.0"
+    limier-sha256: "d4c01560dc05e344a70f963448ec956e8837f496a0e1f369353715018bb86169"
+```
+
+Set `require-checksum: "true"` to fail installation unless the archive is verified either by `limier-sha256` or by a checksum manifest attached to the Limier release. Leave it unset only when using a compatible release that does not publish checksum manifests.
 
 ## Inputs
 
 - `limier-version`: Limier release tag, or `latest`. Default: `latest`.
 - `limier-binary`: optional local Limier binary path, mainly for action development.
+- `limier-sha256`: optional expected SHA-256 checksum for the downloaded Limier release archive.
+- `require-checksum`: fail installation unless the downloaded archive can be checksum-verified. Default: `false`.
+- `telemetry-mode`: kernel telemetry policy, either `required` or `off`. Default: `required`.
 - `fail-on`: recommendations that fail the check. Default: `block,rerun`.
 - `output-dir`: output directory. Default: `out/limier`.
 - `upload-artifact`: upload the output directory. Default: `true`.
@@ -61,6 +80,7 @@ Pin the action reference to the major version you trust, or to a specific commit
 - `policy-exit-code`: exit code after applying the `fail-on` policy.
 - `report-path`: path to `report.json` when Limier ran.
 - `build-summary-path`: path to `build-summary.md`.
+- `summary-path`: path to `summary.md`.
 - `comment-path`: path to `comment.md`.
 - `status-path`: path to `status.json`.
 
@@ -131,14 +151,19 @@ The default Limier CI presets support generic `npm`, `pip`, and `cargo` dependen
     rules: rules/default.yml
 ```
 
-For GitHub-hosted runners, assume Docker is available but full host-signal capture is not. Use a scenario with:
+Kernel telemetry is required by default. On GitHub-hosted Ubuntu runners, the Action verifies Docker and cgroup v2, installs `bpftrace` when needed, and runs Limier with the privileges required for capture. It never falls back to reduced coverage automatically.
+
+Use output-only mode only as an explicit opt-out:
 
 ```yaml
-evidence:
-  capture_host_signals: false
+- uses: room215/limier-action@v1
+  with:
+    telemetry-mode: off
 ```
 
-Use an isolated self-hosted Linux runner with `bpftrace` installed when you want full host telemetry. Limier needs Docker daemon access to run fixtures, so treat the review run as runner-level code execution.
+Output-only mode always requires human review, even when no behavioral difference is observed.
+
+Self-hosted runners must provide Linux, cgroup v2, Docker access, `bpftrace`, and sufficient capture privileges. Limier needs Docker daemon access and required telemetry may use non-interactive `sudo`, so treat the review as runner-level code execution and use an isolated runner.
 
 ## Artifacts
 
@@ -202,4 +227,5 @@ Run the repository checks locally with:
 
 ```sh
 bash -n scripts/*.sh
+tests/run.sh
 ```

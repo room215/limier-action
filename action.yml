@@ -10,6 +10,18 @@ inputs:
     description: Optional local Limier binary path, mainly for action development.
     required: false
     default: ""
+  limier-sha256:
+    description: Optional expected SHA-256 checksum for the downloaded Limier release archive.
+    required: false
+    default: ""
+  require-checksum:
+    description: Fail installation unless the downloaded Limier archive can be checksum-verified.
+    required: false
+    default: "false"
+  telemetry-mode:
+    description: Telemetry mode passed to Limier, either required or off.
+    required: false
+    default: required
   fail-on:
     description: Comma-separated Limier recommendations that should fail the check.
     required: false
@@ -76,6 +88,9 @@ outputs:
   build-summary-path:
     description: Path to the rendered GitHub build summary.
     value: ${{ steps.run.outputs.build-summary-path }}
+  summary-path:
+    description: Path to the human-readable Limier summary.
+    value: ${{ steps.run.outputs.summary-path }}
   comment-path:
     description: Path to the rendered GitHub PR comment body.
     value: ${{ steps.run.outputs.comment-path }}
@@ -113,6 +128,15 @@ runs:
       env:
         LIMIER_VERSION: ${{ inputs.limier-version }}
         LIMIER_BINARY: ${{ inputs.limier-binary }}
+        LIMIER_SHA256: ${{ inputs.limier-sha256 }}
+        LIMIER_REQUIRE_CHECKSUM: ${{ inputs.require-checksum }}
+
+    - name: Set up Limier telemetry
+      id: telemetry
+      shell: bash
+      run: "$GITHUB_ACTION_PATH/scripts/setup-telemetry.sh"
+      env:
+        TELEMETRY_MODE: ${{ inputs.telemetry-mode }}
 
     - name: Run Limier
       id: run
@@ -121,6 +145,8 @@ runs:
       env:
         OUTPUT_DIR: ${{ inputs.output-dir }}
         FAIL_ON: ${{ inputs.fail-on }}
+        TELEMETRY_MODE: ${{ inputs.telemetry-mode }}
+        TELEMETRY_RUN_AS_ROOT: ${{ steps.telemetry.outputs.run-as-root }}
         LIMIER_CI_ECOSYSTEM: ${{ inputs.ecosystem }}
         LIMIER_CI_PACKAGE: ${{ inputs.package }}
         LIMIER_CI_CURRENT: ${{ inputs.current }}
