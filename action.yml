@@ -17,7 +17,7 @@ inputs:
   require-checksum:
     description: Fail installation unless the downloaded Limier archive can be checksum-verified.
     required: false
-    default: "false"
+    default: "true"
   telemetry-mode:
     description: Telemetry mode passed to Limier, either required or off.
     required: false

@@ -38,29 +38,29 @@ jobs:
         uses: room215/limier-action@v1
 ```
 
-Pin the action reference to the major version you trust, or to a specific commit SHA for maximum reproducibility. This Action targets Limier's current telemetry contract (`v0.2.0` and later) and does not support older binaries that predate `--telemetry-mode`. Pin `limier-version` (for example `v0.2.0`) when you need binary-level reproducibility.
+Pin the action reference to the major version you trust, or to a specific commit SHA for maximum reproducibility. This Action targets Limier's current telemetry contract (`v0.2.0` and later) and does not support older binaries that predate `--telemetry-mode`. Pin `limier-version` (for example `v0.2.3`) when you need binary-level reproducibility.
 
 ## Install Integrity
 
-The installer can verify the downloaded Limier release archive before extracting it.
+The installer verifies the downloaded Limier release archive against the release's `SHA256SUMS` manifest by default before extracting it.
 
-Use `limier-sha256` when you know the expected archive digest (for example, `limier_v0.2.0_linux_amd64.tar.gz`):
+Use `limier-sha256` when you want to pin an explicit archive digest (for example, `limier_v0.2.3_linux_amd64.tar.gz`):
 
 ```yaml
 - uses: room215/limier-action@v1
   with:
-    limier-version: "v0.2.0"
-    limier-sha256: "d4c01560dc05e344a70f963448ec956e8837f496a0e1f369353715018bb86169"
+    limier-version: "v0.2.3"
+    limier-sha256: "da8e2002742ebc26b0ff671b763576290843fb36623d79fde6374d6021b91733"
 ```
 
-Set `require-checksum: "true"` to fail installation unless the archive is verified either by `limier-sha256` or by a checksum manifest attached to the Limier release. Leave it unset only when using a compatible release that does not publish checksum manifests.
+`require-checksum` defaults to `"true"`, so installation fails unless the archive is verified either by `limier-sha256` or by a checksum manifest attached to the Limier release. Set `require-checksum: "false"` only if you intentionally use a custom release without checksum manifests.
 
 ## Inputs
 
 - `limier-version`: Limier release tag, or `latest`. Default: `latest`.
 - `limier-binary`: optional local Limier binary path, mainly for action development.
 - `limier-sha256`: optional expected SHA-256 checksum for the downloaded Limier release archive.
-- `require-checksum`: fail installation unless the downloaded archive can be checksum-verified. Default: `false`.
+- `require-checksum`: fail installation unless the downloaded archive can be checksum-verified. Default: `true`.
 - `telemetry-mode`: kernel telemetry policy, either `required` or `off`. Default: `required`.
 - `fail-on`: recommendations that fail the check. Default: `block,rerun`.
 - `output-dir`: output directory. Default: `out/limier`.
