@@ -31,6 +31,7 @@ jobs:
   dependency-review:
     name: dependency-review
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
 
@@ -38,28 +39,52 @@ jobs:
         uses: room215/limier-action@v1
 ```
 
-Pin the action reference to the major version you trust, or to a specific commit SHA for maximum reproducibility. This Action targets Limier's current telemetry contract (`v0.2.0` and later) and does not support older binaries that predate `--telemetry-mode`. Pin `limier-version` (for example `v0.2.3`) when you need binary-level reproducibility.
+Pin the action reference to the major version you trust, or to a specific commit SHA for maximum reproducibility. The action installs a pinned Limier release by default (`v0.4.1`), so a new Limier release does not change your verdicts until you update the action or set `limier-version`. This Action targets Limier's current telemetry contract (`v0.2.0` and later) and does not support older binaries that predate `--telemetry-mode`.
+
+`timeout-minutes` stops a package that hangs from holding the runner for hours.
+
+## Run In Advisory Mode First
+
+Start with a non-blocking pilot. Let the step report its result, but do not fail the job, and do not make the check required:
+
+```yaml
+      - name: Run Limier dependency review
+        uses: room215/limier-action@v1
+        continue-on-error: true
+```
+
+Do not use `fail-on: ""` for this. An empty value falls back to the default `block,rerun`.
+
+## Trust Boundaries
+
+- Use `pull_request` only. Never use `pull_request_target`: it gives the run a write token and secrets, while Limier installs and runs untrusted package code.
+- Use GitHub-hosted runners. On a self-hosted runner, package code runs next to your runner, and the action can run Limier as root.
+- Limier reads `fixture`, `scenario`, and `rules` from the pull request checkout, and a `suppress` rule wins over a hard block. Keep project config under `.limier/` and protect it with `CODEOWNERS`. A change under `.limier/` gives at least `needs_review`, but the run still uses the changed config, so review every such `needs_review` by hand, or add `needs_review` to `fail-on`.
+
+- Limier `v0.4.1` and later reject scenarios that declare host `mounts` in `limier ci github`, and limit each review container's processes and memory.
+
+Read Limier's [detection limits](https://github.com/room215/limier/blob/main/docs/guide/understand-results.md#detection-limits) before you trust a `good_to_go` result.
 
 ## Install Integrity
 
-The installer verifies the downloaded Limier release archive against the release's `SHA256SUMS` manifest by default before extracting it.
+For the default pinned version, the installer verifies the archive against the checksums that ship with this action in `checksums/`. A checksum file in the action repository proves where the binary came from, not only that the download is complete. For other versions, the installer uses the release's `SHA256SUMS` manifest.
 
-Use `limier-sha256` when you want to pin an explicit archive digest (for example, `limier_v0.2.3_linux_amd64.tar.gz`):
+Use `limier-sha256` when you want to pin an explicit archive digest (for example, `limier_v0.4.1_linux_amd64.tar.gz`):
 
 ```yaml
 - uses: room215/limier-action@v1
   with:
-    limier-version: "v0.2.3"
-    limier-sha256: "da8e2002742ebc26b0ff671b763576290843fb36623d79fde6374d6021b91733"
+    limier-version: "v0.4.1"
+    limier-sha256: "328ecdb27d3cceb56ef0ec21f64b13ba57b8513af677e2a071617c91d2d178d2"
 ```
 
 `require-checksum` defaults to `"true"`, so installation fails unless the archive is verified either by `limier-sha256` or by a checksum manifest attached to the Limier release. Set `require-checksum: "false"` only if you intentionally use a custom release without checksum manifests.
 
 ## Inputs
 
-- `limier-version`: Limier release tag, or `latest`. Default: `latest`.
+- `limier-version`: Limier release tag, or `latest`. Default: `v0.4.1`.
 - `limier-binary`: optional local Limier binary path, mainly for action development.
-- `limier-sha256`: optional expected SHA-256 checksum for the downloaded Limier release archive.
+- `limier-sha256`: optional expected SHA-256 checksum for the downloaded Limier release archive. For the default version, the checksums in `checksums/` are used.
 - `require-checksum`: fail installation unless the downloaded archive can be checksum-verified. Default: `true`.
 - `telemetry-mode`: kernel telemetry policy, either `required` or `off`. Default: `required`.
 - `fail-on`: recommendations that fail the check. Default: `block,rerun`.
@@ -86,25 +111,19 @@ Use `limier-sha256` when you want to pin an explicit archive digest (for example
 
 With the default `dependency-files-changed: auto`, the action compares the pull request against the base commit and passes the result to `limier ci github`.
 
-The default detector treats these paths as dependency-relevant:
+The default detector uses the same file list as Limier's git-diff parser:
 
-- `package.json`
-- `package-lock.json`
-- `yarn.lock`
-- `pnpm-lock.yaml`
-- `requirements*.txt`
-- `pyproject.toml`
-- `poetry.lock`
-- `Pipfile`, `Pipfile.lock`
-- `Cargo.toml`
-- `Cargo.lock`
+- npm: `package.json`, `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml`, `.npmrc`, `.yarnrc`, `.yarnrc.yml`
+- pip: `requirements*.txt`, `*-requirements.txt`, `requirements/*.txt` (any letter case), `pyproject.toml`, `poetry.lock`, `uv.lock`, `Pipfile`, `Pipfile.lock`, `pip.conf`, `pip.ini`
+- cargo: `Cargo.toml`, `Cargo.lock`, `.cargo/config`, `.cargo/config.toml`
+- unsupported ecosystems (Limier reports `needs_review`; the action still sets up telemetry for these): `go.mod`, `go.sum`, `Gemfile`, `Gemfile.lock`, `composer.json`, `composer.lock`, `pom.xml`, `build.gradle`, `build.gradle.kts`, `gradle.lockfile`, `Package.swift`, `Package.resolved`, `Podfile`, `Podfile.lock`, `pubspec.yaml`, `pubspec.lock`, `mix.exs`, `mix.lock`, `bun.lock`, `bun.lockb`, `flake.lock`
 - `.limier/**`
 - `.github/workflows/limier*.yml`
 - `.github/workflows/limier*.yaml`
 - `.github/workflows/dependency-review*.yml`
 - `.github/workflows/dependency-review*.yaml`
 
-Default shallow `actions/checkout@v6` works automatically because the detector fetches the pull request base commit on demand when needed.
+Default shallow `actions/checkout@v6` works automatically because the action fetches the pull request base commit on demand, also when you set `dependency-files-changed` yourself. You do not need `fetch-depth: 0`. If the fetch fails and Limier needs the base commit, the result is `rerun`.
 
 When no dependency-relevant file changed and no dependency metadata was supplied, the action skips host telemetry setup, writes a `not_applicable` result, and exits successfully. When dependency-relevant files changed but no safe baseline/candidate pair is available, Limier writes `needs_review`.
 
@@ -130,7 +149,7 @@ For Dependabot pull requests, the action runs `dependabot/fetch-metadata` and fo
 - new version
 - metadata step outcome
 
-If metadata lookup fails on a Dependabot-authored pull request, Limier reports `rerun` instead of silently passing the check. For grouped updates or incomplete metadata, Limier reports `needs_review`.
+If metadata lookup fails on a Dependabot-authored pull request, Limier reports `rerun` instead of silently passing the check. For grouped updates, Limier reads the manifest and lockfile diff and reviews each upgrade (up to 10). Changes it cannot compare safely give `needs_review`.
 
 You can bypass Dependabot metadata with explicit inputs:
 
@@ -151,9 +170,9 @@ The default Limier CI presets support generic `npm`, `pip`, and `cargo` dependen
 - uses: room215/limier-action@v1
   with:
     fail-on: needs_review,block,rerun
-    fixture: fixtures/my-app
-    scenario: scenarios/my-app.yml
-    rules: rules/default.yml
+    fixture: .limier/fixtures/my-app
+    scenario: .limier/scenario.yml
+    rules: .limier/rules.yml
 ```
 
 Kernel telemetry is required by default. On GitHub-hosted Ubuntu runners, the Action verifies Docker and cgroup v2, installs `bpftrace` when needed, and runs Limier with the privileges required for capture. It never falls back to reduced coverage automatically.
@@ -209,6 +228,7 @@ jobs:
         github.event.workflow_run.head_repository.full_name == github.repository
       }}
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: room215/limier-action/comment@v1
         with:
@@ -226,6 +246,12 @@ Use the local binary override when testing action changes before publishing a Li
 - uses: room215/limier-action@v1
   with:
     limier-binary: ./dist/limier
+```
+
+To change the default Limier version, update the `limier-version` default in `action.yml` and add the release's checksums as `checksums/<version>.SHA256SUMS`:
+
+```sh
+gh release download <version> -R room215/limier -p SHA256SUMS -O checksums/<version>.SHA256SUMS
 ```
 
 Run the repository checks locally with:

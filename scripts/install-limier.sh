@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 tool_dir="${RUNNER_TEMP:-/tmp}/limier-action/bin"
 mkdir -p "$tool_dir"
 
@@ -147,6 +148,17 @@ verify_archive_checksum() {
     return
   fi
 
+  # Checksums shipped with the action prove origin, not only download integrity.
+  local pinned_manifest="$script_dir/../checksums/${version}.SHA256SUMS"
+  if [ -f "$pinned_manifest" ]; then
+    expected="$(checksum_from_manifest "$pinned_manifest" "$archive_name")"
+    if [ -z "$expected" ]; then
+      die "Pinned checksum manifest for $version has no entry for $archive_name"
+    fi
+    verify_expected_checksum "$archive_path" "$expected"
+    return
+  fi
+
   manifest_path="$(mktemp "${RUNNER_TEMP:-/tmp}/limier-checksums.XXXXXX")"
   cleanup_paths+=("$manifest_path")
   if download_checksum_manifest "$release_url" "$version" "$manifest_path"; then
@@ -174,13 +186,20 @@ if [ -n "${LIMIER_BINARY:-}" ]; then
   install -m 0755 "$LIMIER_BINARY" "$tool_dir/limier"
 else
   require_checksum="$(bool_input "${LIMIER_REQUIRE_CHECKSUM:-true}" "require-checksum")"
-  version="$(normalize_version "${LIMIER_VERSION:-latest}")"
+  if [ -z "${LIMIER_VERSION:-}" ]; then
+    die "limier-version is empty; set a release tag such as v0.4.1, or latest"
+  fi
+  version="$(normalize_version "$LIMIER_VERSION")"
   if [ "$version" = "latest" ]; then
     version="$(resolve_latest_version)"
   fi
 
   if [ -z "$version" ]; then
     die "Unable to resolve Limier release version"
+  fi
+  # The version becomes part of a file path and URLs, so allow tag characters only.
+  if ! printf "%s\n" "$version" | grep -Eq '^v[0-9A-Za-z._-]+$'; then
+    die "Unsupported Limier version: $version"
   fi
 
   case "$(uname -s)" in
