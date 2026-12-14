@@ -17,8 +17,11 @@ esac
 
 args=(ci github --output-dir "$output_dir" --fail-on "$fail_on" --telemetry-mode "$telemetry_mode")
 
-if [ -n "${LIMIER_CI_DEPENDENCY_FILES_CHANGED:-}" ]; then
-  args+=(--dependency-files-changed "$LIMIER_CI_DEPENDENCY_FILES_CHANGED")
+if [ -n "${RESOLVED_BASE_SHA:-}" ]; then
+  args+=(--base-ref "$RESOLVED_BASE_SHA")
+fi
+if [ -n "${RESOLVED_HEAD_SHA:-}" ]; then
+  args+=(--head-ref "$RESOLVED_HEAD_SHA")
 fi
 if [ -n "${LIMIER_CI_ECOSYSTEM:-}" ]; then
   args+=(--ecosystem "$LIMIER_CI_ECOSYSTEM")
@@ -41,6 +44,9 @@ fi
 if [ -n "${RULES:-}" ]; then
   args+=(--rules "$RULES")
 fi
+if [ -n "${MAX_UPDATES:-}" ]; then
+  args+=(--max-updates "$MAX_UPDATES")
+fi
 
 if [ "$run_as_root" = false ]; then
   exec limier "${args[@]}"
@@ -55,13 +61,12 @@ fi
 root_env=()
 for name in \
   GITHUB_ACTIONS \
+  GITHUB_EVENT_NAME \
   GITHUB_EVENT_PATH \
   GITHUB_OUTPUT \
-  DEPENDABOT_PACKAGE_ECOSYSTEM \
-  DEPENDABOT_DEPENDENCY_NAMES \
-  DEPENDABOT_PREVIOUS_VERSION \
-  DEPENDABOT_NEW_VERSION \
-  DEPENDABOT_METADATA_OUTCOME \
+  LIMIER_CI_BASE_REF \
+  LIMIER_CI_HEAD_REF \
+  LIMIER_CI_REPO \
   LIMIER_LOG_LEVEL \
   LIMIER_LOG_FORMAT \
   LIMIER_WORKSPACE_DIR \

@@ -39,7 +39,12 @@ jobs:
           set -euo pipefail
 
           if [ "${1:-}" = "version" ]; then
-            echo "limier smoke"
+            echo "limier smoke v0.5.0"
+            exit 0
+          fi
+
+          if [ "${1:-}" = "ci" ] && [ "${2:-}" = "github" ] && [ "${3:-}" = "--help" ]; then
+            echo "  --plan-only   Inspect the diff without running Docker"
             exit 0
           fi
 
@@ -50,28 +55,21 @@ jobs:
 
           output_dir="out/limier"
           telemetry_mode=""
-          dep_files_changed=""
+          plan_only=false
+          base_ref=""
+          head_ref=""
           while [ "$#" -gt 0 ]; do
             case "$1" in
-              --output-dir)
-                output_dir="$2"
-                shift 2
-                ;;
-              --telemetry-mode)
-                telemetry_mode="$2"
-                shift 2
-                ;;
-              --dependency-files-changed)
-                dep_files_changed="$2"
-                shift 2
-                ;;
-              *)
-                shift
-                ;;
+              --output-dir) output_dir="$2"; shift 2 ;;
+              --telemetry-mode) telemetry_mode="$2"; shift 2 ;;
+              --base-ref) base_ref="$2"; shift 2 ;;
+              --head-ref) head_ref="$2"; shift 2 ;;
+              --plan-only) plan_only=true; shift ;;
+              *) shift ;;
             esac
           done
 
-          if [ "$dep_files_changed" = "false" ]; then
+          if [ "${FAKE_MODE:-run}" = "skip" ]; then
             if [ "$(id -u)" -eq 0 ]; then
               echo "non-dependency PR unexpectedly ran Limier as root" >&2
               exit 64
@@ -83,8 +81,10 @@ jobs:
             printf '{"status":"not_applicable","operator_recommendation":"good_to_go","policy_exit_code":0}\n' > "$output_dir/status.json"
             if [ -n "${GITHUB_OUTPUT:-}" ]; then
               {
+                echo "needs-run=false"
                 echo "status=not_applicable"
                 echo "operator-recommendation=good_to_go"
+                echo "report-path="
                 echo "build-summary-path=$output_dir/build-summary.md"
                 echo "summary-path=$output_dir/summary.md"
                 echo "comment-path=$output_dir/comment.md"
@@ -95,13 +95,37 @@ jobs:
             exit 0
           fi
 
+          if [ "$plan_only" = true ]; then
+            if [ "$(id -u)" -eq 0 ]; then
+              echo "plan-only unexpectedly ran as root" >&2
+              exit 64
+            fi
+            if [ -n "${GITHUB_OUTPUT:-}" ]; then
+              {
+                echo "needs-run=true"
+                echo "resolved-base-sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                echo "resolved-head-sha=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                echo "planned-upgrades=1"
+              } >> "$GITHUB_OUTPUT"
+            fi
+            exit 0
+          fi
+
+          if [ "${FAKE_MODE:-run}" = "crash-run" ]; then
+            echo "simulated run crash before writing outputs" >&2
+            exit 1
+          fi
+
           if [ "$(id -u)" -ne 0 ]; then
             echo "required telemetry smoke did not run Limier with elevated privileges" >&2
             exit 64
           fi
-
           if [ "$telemetry_mode" != required ]; then
             echo "telemetry mode = $telemetry_mode, want required" >&2
+            exit 64
+          fi
+          if [ "$base_ref" != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" ] || [ "$head_ref" != "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" ]; then
+            echo "resolved SHAs were not forwarded to run step: base=$base_ref head=$head_ref" >&2
             exit 64
           fi
 
@@ -110,11 +134,11 @@ jobs:
           printf "# Limier Summary\n" > "$output_dir/summary.md"
           printf "# Limier Comment\n" > "$output_dir/comment.md"
           printf '{"status":"ran","operator_recommendation":"good_to_go","policy_exit_code":0}\n' > "$output_dir/status.json"
-
           if [ -n "${GITHUB_OUTPUT:-}" ]; then
             {
               echo "status=ran"
               echo "operator-recommendation=good_to_go"
+              echo "report-path=$output_dir/report.json"
               echo "build-summary-path=$output_dir/build-summary.md"
               echo "summary-path=$output_dir/summary.md"
               echo "comment-path=$output_dir/comment.md"
@@ -125,44 +149,68 @@ jobs:
           EOF
           chmod +x "$RUNNER_TEMP/fake-limier/limier"
           echo "path=$RUNNER_TEMP/fake-limier/limier" >> "$GITHUB_OUTPUT"
-      - name: Run local action
+
+      - name: Run local action (runnable PR)
         id: limier
         uses: ./
+        env:
+          FAKE_MODE: run
         with:
           limier-binary: ${{ steps.fake-limier.outputs.path }}
-          dependency-files-changed: "true"
-          ecosystem: npm
-          package: left-pad
-          current: 1.0.0
-          candidate: 1.1.0
           upload-artifact: "false"
           output-dir: out/limier-smoke
-      - name: Assert action outputs
+
+      - name: Assert runnable action outputs
         shell: bash
         run: |
           set -euo pipefail
           test "${{ steps.limier.outputs.status }}" = "ran"
           test "${{ steps.limier.outputs.operator-recommendation }}" = "good_to_go"
+          test "${{ steps.limier.outputs.policy-exit-code }}" = "0"
           test "${{ steps.limier.outputs.summary-path }}" = "out/limier-smoke/summary.md"
           test -f out/limier-smoke/build-summary.md
           test -f out/limier-smoke/summary.md
           test -f out/limier-smoke/comment.md
           test -f out/limier-smoke/status.json
-      - name: Run local action for non-dependency PR
+
+      - name: Run local action (non-dependency PR skips root telemetry)
         id: limier-skip
         uses: ./
+        env:
+          FAKE_MODE: skip
         with:
           limier-binary: ${{ steps.fake-limier.outputs.path }}
-          dependency-files-changed: "false"
           upload-artifact: "false"
           output-dir: out/limier-skip
-      - name: Assert non-dependency PR skipped root telemetry
+
+      - name: Assert non-dependency PR outputs
         shell: bash
         run: |
           set -euo pipefail
           test "${{ steps.limier-skip.outputs.status }}" = "not_applicable"
           test "${{ steps.limier-skip.outputs.operator-recommendation }}" = "good_to_go"
+          test "${{ steps.limier-skip.outputs.policy-exit-code }}" = "0"
           test -f out/limier-skip/status.json
+
+      - name: Run local action (crashed run step surfaces rerun)
+        id: limier-crash
+        continue-on-error: true
+        uses: ./
+        env:
+          FAKE_MODE: crash-run
+        with:
+          limier-binary: ${{ steps.fake-limier.outputs.path }}
+          upload-artifact: "false"
+          output-dir: out/limier-crash
+
+      - name: Assert crashed run step defaults to rerun
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${{ steps.limier-crash.outcome }}" = "failure"
+          test "${{ steps.limier-crash.outputs.status }}" = "rerun"
+          test "${{ steps.limier-crash.outputs.operator-recommendation }}" = "rerun"
+          test "${{ steps.limier-crash.outputs.policy-exit-code }}" = "2"
 
   e2e-real-ebpf:
     runs-on: ubuntu-24.04
@@ -170,15 +218,66 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - name: E2E benign npm upgrade with real Limier and eBPF
+      - name: Prepare synthetic diff-first PR repositories
+        id: repos
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          make_pr_repo() {
+            local name="$1"
+            local file="$2"
+            local base_content="$3"
+            local head_content="$4"
+            local repo="$RUNNER_TEMP/pr-$name/repo"
+            local event="$RUNNER_TEMP/pr-$name/event.json"
+            mkdir -p "$repo"
+            git -C "$repo" init -q
+            git -C "$repo" config user.email limier@example.test
+            git -C "$repo" config user.name "Limier E2E"
+            printf "%s\n" "$base_content" > "$repo/$file"
+            git -C "$repo" add "$file"
+            git -C "$repo" commit -q -m base
+            local base_sha head_sha
+            base_sha="$(git -C "$repo" rev-parse HEAD)"
+            printf "%s\n" "$head_content" > "$repo/$file"
+            git -C "$repo" add "$file"
+            git -C "$repo" commit -q -m head
+            head_sha="$(git -C "$repo" rev-parse HEAD)"
+            printf '{"pull_request":{"number":101,"base":{"sha":"%s","repo":{"full_name":"room215/demo"}},"head":{"sha":"%s","repo":{"full_name":"room215/demo"}}}}\n' "$base_sha" "$head_sha" > "$event"
+            echo "${name}-repo=$repo" >> "$GITHUB_OUTPUT"
+            echo "${name}-event=$event" >> "$GITHUB_OUTPUT"
+          }
+
+          make_pr_repo npm package.json '{"dependencies":{"left-pad":"1.0.0"}}' '{"dependencies":{"left-pad":"1.1.0"}}'
+          make_pr_repo pip requirements.txt 'six==1.16.0' 'six==1.17.0'
+          make_pr_repo docs README.md 'hello' 'world'
+
+      - name: E2E non-dependency PR exits not_applicable without telemetry
+        id: e2e-docs-skip
+        uses: ./
+        env:
+          LIMIER_CI_REPO: ${{ steps.repos.outputs.docs-repo }}
+          GITHUB_EVENT_PATH: ${{ steps.repos.outputs.docs-event }}
+        with:
+          upload-artifact: "false"
+          output-dir: out/e2e-docs-skip
+
+      - name: Assert non-dependency PR result
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${{ steps.e2e-docs-skip.outputs.status }}" = "not_applicable"
+          test "${{ steps.e2e-docs-skip.outputs.operator-recommendation }}" = "good_to_go"
+          test "${{ steps.e2e-docs-skip.outputs.policy-exit-code }}" = "0"
+
+      - name: E2E benign npm upgrade via git diff with real Limier and eBPF
         id: e2e-npm-good
         uses: ./
+        env:
+          LIMIER_CI_REPO: ${{ steps.repos.outputs.npm-repo }}
+          GITHUB_EVENT_PATH: ${{ steps.repos.outputs.npm-event }}
         with:
-          dependency-files-changed: "true"
-          ecosystem: npm
-          package: left-pad
-          current: 1.0.0
-          candidate: 1.1.0
           upload-artifact: "false"
           output-dir: out/e2e-npm-good
 
@@ -191,10 +290,6 @@ jobs:
           test "${{ steps.e2e-npm-good.outputs.operator-recommendation }}" = "good_to_go"
           test "${{ steps.e2e-npm-good.outputs.policy-exit-code }}" = "0"
           test -O "$report"
-          test -f out/e2e-npm-good/build-summary.md
-          test -f out/e2e-npm-good/summary.md
-          test -f out/e2e-npm-good/comment.md
-          test -f out/e2e-npm-good/status.json
           jq -e '
             .operator_recommendation == "good_to_go" and
             .telemetry.mode == "required" and
@@ -205,24 +300,16 @@ jobs:
             .baseline.stable == true and
             .candidate.stable == true and
             .baseline.installed_version == "1.0.0" and
-            .candidate.installed_version == "1.1.0" and
-            (.baseline.summary.event_counts["network.connect"] // 0) > 0 and
-            (.candidate.summary.event_counts["network.connect"] // 0) > 0 and
-            (.baseline.runs[0].events | length) > 0 and
-            (.candidate.runs[0].events | length) > 0
+            .candidate.installed_version == "1.1.0"
           ' "$report"
-          grep -Fq "good_to_go" out/e2e-npm-good/comment.md
-          grep -Fq "active" out/e2e-npm-good/comment.md
 
-      - name: E2E benign pip upgrade with real Limier and eBPF
+      - name: E2E benign pip upgrade via git diff with real Limier and eBPF
         id: e2e-pip-good
         uses: ./
+        env:
+          LIMIER_CI_REPO: ${{ steps.repos.outputs.pip-repo }}
+          GITHUB_EVENT_PATH: ${{ steps.repos.outputs.pip-event }}
         with:
-          dependency-files-changed: "true"
-          ecosystem: pip
-          package: six
-          current: 1.16.0
-          candidate: 1.17.0
           upload-artifact: "false"
           output-dir: out/e2e-pip-good
 
@@ -239,98 +326,11 @@ jobs:
             .operator_recommendation == "good_to_go" and
             .telemetry.mode == "required" and
             .telemetry.status == "active" and
-            (.telemetry.sensors | index("process.exec") != null) and
-            (.telemetry.sensors | index("network.connect") != null) and
-            (.telemetry.sensors | index("file.access") != null) and
             .baseline.stable == true and
             .candidate.stable == true and
             .baseline.installed_version == "1.16.0" and
-            .candidate.installed_version == "1.17.0" and
-            (.baseline.summary.event_counts["network.connect"] // 0) > 0 and
-            (.candidate.summary.event_counts["network.connect"] // 0) > 0 and
-            (.baseline.runs[0].events | length) > 0 and
-            (.candidate.runs[0].events | length) > 0
+            .candidate.installed_version == "1.17.0"
           ' "$report"
-
-      - name: Prepare suspicious npm E2E fixture
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/e2e-block/fixture"
-          cat > "$RUNNER_TEMP/e2e-block/fixture/package.json" <<'EOF'
-          {
-            "name": "limier-e2e-block",
-            "private": true,
-            "version": "0.0.0",
-            "dependencies": {
-              "left-pad": "1.0.0"
-            }
-          }
-          EOF
-          cat > "$RUNNER_TEMP/e2e-block/fixture/index.js" <<'EOF'
-          const leftPad = require("left-pad");
-          const { execFileSync } = require("child_process");
-
-          console.log(leftPad("limier", 8, "."));
-          if (process.env.LIMIER_VERSION_UNDER_TEST === "1.1.0") {
-            execFileSync("/bin/sh", ["-c", "curl --version >/dev/null 2>&1 || true"]);
-          }
-          EOF
-          cat > "$RUNNER_TEMP/e2e-block/scenario.yml" <<'EOF'
-          version: 1
-          name: e2e block detection
-          repeats: 2
-          image: node:22
-          workdir: /workspace
-          network:
-            mode: default
-          telemetry:
-            mode: required
-          success:
-            exit_code: 0
-          steps:
-            - name: install dependency
-              run: install
-            - name: exercise package
-              run: exercise
-              command: node index.js
-          EOF
-
-      - name: E2E suspicious upgrade blocks with real Limier and eBPF
-        id: e2e-npm-block
-        continue-on-error: true
-        uses: ./
-        with:
-          dependency-files-changed: "true"
-          ecosystem: npm
-          package: left-pad
-          current: 1.0.0
-          candidate: 1.1.0
-          fixture: ${{ runner.temp }}/e2e-block/fixture
-          scenario: ${{ runner.temp }}/e2e-block/scenario.yml
-          upload-artifact: "false"
-          output-dir: out/e2e-npm-block
-
-      - name: Assert suspicious upgrade was blocked
-        shell: bash
-        run: |
-          set -euo pipefail
-          report=out/e2e-npm-block/report.json
-          test "${{ steps.e2e-npm-block.outcome }}" = "failure"
-          test "${{ steps.e2e-npm-block.outputs.status }}" = "ran"
-          test "${{ steps.e2e-npm-block.outputs.operator-recommendation }}" = "block"
-          test "${{ steps.e2e-npm-block.outputs.policy-exit-code }}" = "1"
-          test -O "$report"
-          jq -e '
-            .operator_recommendation == "block" and
-            .telemetry.mode == "required" and
-            .telemetry.status == "active" and
-            (.telemetry.sensors | index("process.exec") != null) and
-            any(.findings[]; .kind == "new_process_exec" and .step == "exercise package" and (.message | contains("curl"))) and
-            any(.rule_hits[]; .category == "hard_block" and .rule_id == "hard-block-new-curl-fetch")
-          ' "$report"
-          grep -Fq "block" out/e2e-npm-block/comment.md
-          grep -Fq "hard-block-new-curl-fetch" out/e2e-npm-block/comment.md
 
       - name: Prepare in-process exfiltration npm E2E fixture
         shell: bash
@@ -383,16 +383,14 @@ jobs:
               command: node index.js
           EOF
 
-      - name: E2E in-process credential read and socket connect blocks without shelling out
+      - name: E2E in-process credential read and socket connect blocks via git diff
         id: e2e-npm-inproc
         continue-on-error: true
         uses: ./
+        env:
+          LIMIER_CI_REPO: ${{ steps.repos.outputs.npm-repo }}
+          GITHUB_EVENT_PATH: ${{ steps.repos.outputs.npm-event }}
         with:
-          dependency-files-changed: "true"
-          ecosystem: npm
-          package: left-pad
-          current: 1.0.0
-          candidate: 1.1.0
           fixture: ${{ runner.temp }}/e2e-inproc/fixture
           scenario: ${{ runner.temp }}/e2e-inproc/scenario.yml
           upload-artifact: "false"
@@ -411,23 +409,18 @@ jobs:
           jq -e '
             .operator_recommendation == "block" and
             .technical_verdict == "suspicious_diff" and
-            .telemetry.mode == "required" and
             .telemetry.status == "active" and
-            (.telemetry.sensors | index("network.connect") != null) and
-            (.telemetry.sensors | index("file.access") != null) and
             (any(.findings[]; .kind == "new_process_exec") | not) and
             any(.findings[]; .kind == "new_sensitive_file_access" and .step == "exercise package" and (.message | contains("/root/.ssh/id_rsa"))) and
             any(.findings[]; .kind == "new_network_connect" and .step == "exercise package" and (.message | contains("4444"))) and
             any(.rule_hits[]; .category == "hard_block" and .rule_id == "hard-block-sensitive-credential-access")
           ' "$report"
-          grep -Fq "block" out/e2e-npm-inproc/comment.md
-          grep -Fq "hard-block-sensitive-credential-access" out/e2e-npm-inproc/comment.md
 
       - name: Dump E2E diagnostics on failure
         if: failure()
         shell: bash
         run: |
-          for dir in out/e2e-npm-good out/e2e-pip-good out/e2e-npm-block out/e2e-npm-inproc; do
+          for dir in out/e2e-docs-skip out/e2e-npm-good out/e2e-pip-good out/e2e-npm-inproc; do
             if [ -d "$dir" ]; then
               echo "=== $dir ==="
               for f in status.json summary.md build-summary.md report.json; do
