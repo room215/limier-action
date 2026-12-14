@@ -55,6 +55,26 @@ platform_suffix() {
   printf "%s_%s\n" "$os" "$arch"
 }
 
+# Read the regex from action.yml so the tests check the real default.
+action_default_regex() {
+  awk '
+    /^  dependency-file-regex:/ { found = 1; next }
+    found && /^    default: / {
+      sub(/^    default: \047/, "")
+      sub(/\047$/, "")
+      print
+      exit
+    }
+  ' "$ROOT/action.yml"
+}
+
+action_default_version() {
+  awk '
+    /^  limier-version:/ { found = 1; next }
+    found && /^    default: / { sub(/^    default: /, ""); print; exit }
+  ' "$ROOT/action.yml"
+}
+
 run_case() {
   local name="$1"
   shift
@@ -109,7 +129,7 @@ test_detect_dependency_files_auto_from_git_diff() {
   git -C "$repo" commit -q -m dependency-change
 
   local default_regex
-  default_regex='(^|/)(package(-lock)?\.json|yarn\.lock|pnpm-lock\.yaml|requirements([^/]*)\.txt|pyproject\.toml|poetry\.lock|Pipfile(\.lock)?|Cargo\.(toml|lock))$|^\.limier/|^\.github/workflows/(limier|dependency-review).*\.ya?ml$'
+  default_regex="$(action_default_regex)"
 
   out="$repo/github_output_dep"
   (
@@ -157,6 +177,85 @@ test_detect_dependency_files_auto_from_git_diff() {
       bash "$ROOT/scripts/detect-dependency-files.sh"
   )
   assert_eq "changed=false" "$(cat "$out")" "non-dependency file diff"
+
+  # Files that limier's git-diff parser reviews must also trigger the action.
+  local file
+  for file in .npmrc uv.lock npm-shrinkwrap.json pip.conf .cargo/config.toml requirements/dev.txt dev-requirements.txt Requirements.TXT go.mod "naïve/requirements.txt"; do
+    git -C "$repo" reset -q --hard "$base"
+    mkdir -p "$repo/$(dirname "$file")"
+    printf "x\n" >"$repo/$file"
+    git -C "$repo" add "$file"
+    git -C "$repo" commit -q -m "change $file"
+
+    out="$repo/github_output_parser_file"
+    rm -f "$out"
+    (
+      cd "$repo"
+      GITHUB_OUTPUT="$out" \
+        DEPENDENCY_FILES_CHANGED=auto \
+        DEPENDENCY_FILE_REGEX="$default_regex" \
+        GITHUB_EVENT_NAME=pull_request \
+        PULL_REQUEST_BASE_SHA="$base" \
+        bash "$ROOT/scripts/detect-dependency-files.sh"
+    )
+    assert_eq "changed=true" "$(cat "$out")" "$file dependency diff"
+  done
+}
+
+test_detect_dependency_files_sees_renames_out_of_limier_config() {
+  local repo base out
+
+  repo="$(mktemp -d "$TEST_TMP_ROOT/detect-rename.XXXXXX")"
+  git -C "$repo" init -q
+  git -C "$repo" config user.email limier@example.test
+  git -C "$repo" config user.name "Limier Test"
+  mkdir -p "$repo/.limier"
+  printf "version: 1\n" >"$repo/.limier/rules.yml"
+  git -C "$repo" add .limier/rules.yml
+  git -C "$repo" commit -q -m initial
+  base="$(git -C "$repo" rev-parse HEAD)"
+  git -C "$repo" mv .limier/rules.yml rules-old.yml
+  git -C "$repo" commit -q -m rename
+
+  out="$repo/github_output"
+  (
+    cd "$repo"
+    GITHUB_OUTPUT="$out" \
+      DEPENDENCY_FILE_REGEX="$(action_default_regex)" \
+      GITHUB_EVENT_NAME=pull_request \
+      PULL_REQUEST_BASE_SHA="$base" \
+      bash "$ROOT/scripts/detect-dependency-files.sh"
+  )
+  assert_eq "changed=true" "$(cat "$out")" "rename out of .limier/"
+}
+
+test_detect_dependency_files_survives_missing_base_commit() {
+  local repo missing out value
+
+  repo="$(mktemp -d "$TEST_TMP_ROOT/detect-missing-base.XXXXXX")"
+  git -C "$repo" init -q
+  git -C "$repo" config user.email limier@example.test
+  git -C "$repo" config user.name "Limier Test"
+  git -C "$repo" commit -q --allow-empty -m initial
+  missing=0123456789abcdef0123456789abcdef01234567
+
+  # No origin remote: the fetch fails, but the step must still report a value.
+  for value in true unknown auto; do
+    out="$repo/github_output_$value"
+    (
+      cd "$repo"
+      GITHUB_OUTPUT="$out" \
+        DEPENDENCY_FILES_CHANGED="$value" \
+        DEPENDENCY_FILE_REGEX="$(action_default_regex)" \
+        GITHUB_EVENT_NAME=pull_request \
+        PULL_REQUEST_BASE_SHA="$missing" \
+        bash "$ROOT/scripts/detect-dependency-files.sh" >/dev/null 2>&1
+    ) || fail "detect failed for dependency-files-changed=$value with a missing base commit"
+  done
+
+  assert_eq "changed=true" "$(cat "$repo/github_output_true")" "explicit true with missing base"
+  assert_eq "changed=unknown" "$(cat "$repo/github_output_unknown")" "explicit unknown with missing base"
+  assert_eq "changed=unknown" "$(cat "$repo/github_output_auto")" "auto with missing base"
 }
 
 test_run_limier_maps_inputs_to_cli_args() {
@@ -518,9 +617,85 @@ EOF
   assert_file_contains "$err" "Unable to verify Limier archive"
 }
 
+test_install_limier_prefers_pinned_checksums() {
+  local tmp platform version archive archive_path build_dir bin manifest err
+
+  tmp="$(mktemp -d "$TEST_TMP_ROOT/install-pinned.XXXXXX")"
+  platform="$(platform_suffix)"
+  version="$(action_default_version)"
+  [ -f "$ROOT/checksums/${version}.SHA256SUMS" ] || fail "no pinned checksums for default version $version"
+  archive="limier_${version}_${platform}.tar.gz"
+  archive_path="$tmp/$archive"
+  build_dir="$tmp/build"
+  bin="$tmp/bin"
+  manifest="$tmp/SHA256SUMS"
+  err="$tmp/stderr"
+  mkdir -p "$build_dir" "$bin"
+
+  # A forged archive with a matching release manifest must still fail, because
+  # the checksums shipped with the action win.
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$build_dir/limier"
+  chmod +x "$build_dir/limier"
+  tar -C "$build_dir" -czf "$archive_path" limier
+  printf "%s  %s\n" "$(sha256_file "$archive_path")" "$archive" >"$manifest"
+
+  cat >"$bin/curl" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+out=""
+url=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    -H | -w | --retry | --retry-delay) shift 2 ;;
+    -*) shift ;;
+    *) url="$1"; shift ;;
+  esac
+done
+case "$url" in
+  */SHA256SUMS) cp "${FAKE_CHECKSUMS:?}" "$out" ;;
+  *.tar.gz) cp "${FAKE_ARCHIVE:?}" "$out" ;;
+  *) exit 22 ;;
+esac
+EOF
+  chmod +x "$bin/curl"
+
+  if PATH="$bin:$PATH" \
+    RUNNER_TEMP="$tmp/runner" \
+    LIMIER_VERSION="$version" \
+    FAKE_ARCHIVE="$archive_path" \
+    FAKE_CHECKSUMS="$manifest" \
+    bash "$ROOT/scripts/install-limier.sh" >/dev/null 2>"$err"; then
+    fail "install accepted an archive that does not match the pinned checksums"
+  fi
+
+  assert_file_contains "$err" "Limier archive checksum mismatch"
+}
+
+test_install_limier_rejects_non_tag_versions() {
+  local tmp err
+
+  tmp="$(mktemp -d "$TEST_TMP_ROOT/install-bad-version.XXXXXX")"
+  err="$tmp/stderr"
+
+  if RUNNER_TEMP="$tmp/runner" LIMIER_VERSION="../checksums/v0.4.1" \
+    bash "$ROOT/scripts/install-limier.sh" >/dev/null 2>"$err"; then
+    fail "install accepted a version with a path in it"
+  fi
+  assert_file_contains "$err" "Unsupported Limier version"
+
+  if RUNNER_TEMP="$tmp/runner" LIMIER_VERSION="" \
+    bash "$ROOT/scripts/install-limier.sh" >/dev/null 2>"$err"; then
+    fail "install accepted an empty version"
+  fi
+  assert_file_contains "$err" "limier-version is empty"
+}
+
 run_case "detect explicit dependency-file values" test_detect_dependency_files_explicit_values
 run_case "detect rejects invalid dependency-file value" test_detect_dependency_files_rejects_invalid_value
 run_case "detect auto mode from git diff" test_detect_dependency_files_auto_from_git_diff
+run_case "detect sees renames out of .limier/" test_detect_dependency_files_sees_renames_out_of_limier_config
+run_case "detect survives a missing base commit" test_detect_dependency_files_survives_missing_base_commit
 run_case "run-limier maps action inputs" test_run_limier_maps_inputs_to_cli_args
 run_case "run-limier preserves CI environment under sudo" test_run_limier_preserves_required_ci_environment_under_sudo
 run_case "telemetry off skips host setup" test_setup_telemetry_off_skips_host_setup
@@ -528,5 +703,7 @@ run_case "telemetry rejects unknown mode" test_setup_telemetry_rejects_unknown_m
 run_case "install uses local binary override" test_install_limier_uses_local_binary_override
 run_case "install verifies release checksum manifest" test_install_limier_verifies_release_checksum_manifest
 run_case "install requires checksum by default" test_install_limier_requires_checksum_by_default
+run_case "install prefers pinned checksums" test_install_limier_prefers_pinned_checksums
+run_case "install rejects non-tag versions" test_install_limier_rejects_non_tag_versions
 
 printf "all tests passed\n"

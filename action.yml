@@ -3,9 +3,9 @@ description: Run Limier in GitHub Actions with Dependabot metadata, CI summaries
 
 inputs:
   limier-version:
-    description: Limier release tag to install, or "latest".
+    description: Limier release tag to install, or "latest". The default is pinned, and its archive checksums ship with this action.
     required: false
-    default: latest
+    default: v0.4.1
   limier-binary:
     description: Optional local Limier binary path, mainly for action development.
     required: false
@@ -45,7 +45,7 @@ inputs:
   dependency-file-regex:
     description: Extended regular expression for dependency-relevant files when dependency-files-changed is auto.
     required: false
-    default: '(^|/)(package(-lock)?\.json|yarn\.lock|pnpm-lock\.yaml|requirements([^/]*)\.txt|pyproject\.toml|poetry\.lock|Pipfile(\.lock)?|Cargo\.(toml|lock))$|^\.limier/|^\.github/workflows/(limier|dependency-review).*\.ya?ml$'
+    default: '(^|/)(package(-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|\.npmrc|\.yarnrc(\.yml)?|[Rr][Ee][Qq][Uu][Ii][Rr][Ee][Mm][Ee][Nn][Tt][Ss][^/]*\.[Tt][Xx][Tt]|[^/]+-[Rr][Ee][Qq][Uu][Ii][Rr][Ee][Mm][Ee][Nn][Tt][Ss]\.[Tt][Xx][Tt]|pyproject\.toml|poetry\.lock|uv\.lock|Pipfile(\.lock)?|pip\.(conf|ini)|Cargo\.(toml|lock)|go\.(mod|sum)|Gemfile(\.lock)?|composer\.(json|lock)|pom\.xml|build\.gradle(\.kts)?|gradle\.lockfile|Package\.(swift|resolved)|Podfile(\.lock)?|pubspec\.(yaml|lock)|mix\.(exs|lock)|bun\.lockb?|flake\.lock)$|(^|/)requirements/[^/]*\.[Tt][Xx][Tt]$|(^|/)\.cargo/config(\.toml)?$|^\.limier(/|$)|^\.github/workflows/(limier|dependency-review).*\.ya?ml$'
   ecosystem:
     description: Optional dependency ecosystem override.
     required: false
