@@ -75,7 +75,7 @@ Use `limier-sha256` when you want to pin an explicit archive digest (for example
 - uses: room215/limier-action@v2
   with:
     limier-version: "v0.5.0"
-    limier-sha256: "<sha256-of-release-archive>"
+    limier-sha256: "ed8a569838f10085b5e5da1f7c639e8f8f7f7d33ba4540c3bcd3b782888f38af"
 ```
 
 `require-checksum` defaults to `"true"`, so installation fails unless the archive is verified either by `limier-sha256`, `checksums/<version>.SHA256SUMS`, or a checksum manifest attached to the Limier release. Set `require-checksum: "false"` only if you intentionally use a custom release without checksum manifests.

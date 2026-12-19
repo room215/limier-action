@@ -64,6 +64,13 @@ platform_suffix() {
   printf "%s_%s\n" "$os" "$arch"
 }
 
+action_default_version() {
+  awk '
+    /^  limier-version:/ { found = 1; next }
+    found && /^    default: / { sub(/^    default: /, ""); print; exit }
+  ' "$ROOT/action.yml"
+}
+
 run_case() {
   local name="$1"
   shift
@@ -762,10 +769,9 @@ test_install_limier_prefers_pinned_checksums() {
 
   tmp="$(mktemp -d "$TEST_TMP_ROOT/install-pinned.XXXXXX")"
   platform="$(platform_suffix)"
-  # TODO: switch back to reading action.yml default once room215/limier v0.5.0 is tagged
-  # and checksums/v0.5.0.SHA256SUMS is committed.
-  version="v0.4.1"
-  [ -f "$ROOT/checksums/${version}.SHA256SUMS" ] || fail "missing checksums/${version}.SHA256SUMS"
+  version="$(action_default_version)"
+  [ -n "$version" ] || fail "failed to read limier-version default from action.yml"
+  [ -f "$ROOT/checksums/${version}.SHA256SUMS" ] || fail "no pinned checksums for default version $version"
   archive="limier_${version}_${platform}.tar.gz"
   archive_path="$tmp/$archive"
   build_dir="$tmp/build"
@@ -818,7 +824,7 @@ test_install_limier_rejects_non_tag_versions() {
   tmp="$(mktemp -d "$TEST_TMP_ROOT/install-bad-version.XXXXXX")"
   err="$tmp/stderr"
 
-  if RUNNER_TEMP="$tmp/runner" LIMIER_VERSION="../checksums/v0.4.1" \
+  if RUNNER_TEMP="$tmp/runner" LIMIER_VERSION="../checksums/v0.5.0" \
     bash "$ROOT/scripts/install-limier.sh" >/dev/null 2>"$err"; then
     fail "install accepted a version with a path in it"
   fi
