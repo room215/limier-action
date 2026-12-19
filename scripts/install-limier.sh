@@ -187,7 +187,7 @@ if [ -n "${LIMIER_BINARY:-}" ]; then
 else
   require_checksum="$(bool_input "${LIMIER_REQUIRE_CHECKSUM:-true}" "require-checksum")"
   if [ -z "${LIMIER_VERSION:-}" ]; then
-    die "limier-version is empty; set a release tag such as v0.4.1, or latest"
+    die "limier-version is empty; set a release tag such as v0.5.0, or latest"
   fi
   version="$(normalize_version "$LIMIER_VERSION")"
   if [ "$version" = "latest" ]; then

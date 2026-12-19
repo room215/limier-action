@@ -29,6 +29,15 @@ assert_file_contains() {
   fi
 }
 
+assert_file_not_contains() {
+  local path="$1"
+  local unexpected="$2"
+
+  if grep -Fq -- "$unexpected" "$path"; then
+    fail "$path unexpectedly contains [$unexpected]"
+  fi
+}
+
 sha256_file() {
   if command -v sha256sum >/dev/null 2>&1; then
     sha256sum "$1" | awk '{print $1}'
@@ -55,19 +64,6 @@ platform_suffix() {
   printf "%s_%s\n" "$os" "$arch"
 }
 
-# Read the regex from action.yml so the tests check the real default.
-action_default_regex() {
-  awk '
-    /^  dependency-file-regex:/ { found = 1; next }
-    found && /^    default: / {
-      sub(/^    default: \047/, "")
-      sub(/\047$/, "")
-      print
-      exit
-    }
-  ' "$ROOT/action.yml"
-}
-
 action_default_version() {
   awk '
     /^  limier-version:/ { found = 1; next }
@@ -83,182 +79,346 @@ run_case() {
   "$@"
 }
 
-test_detect_dependency_files_explicit_values() {
-  local tmp out
+test_plan_limier_passes_plan_only_and_inputs() {
+  local tmp bin args_file expected
 
-  for value in true false unknown; do
-    tmp="$(mktemp -d "$TEST_TMP_ROOT/detect-explicit.XXXXXX")"
-    out="$tmp/github_output"
+  tmp="$(mktemp -d "$TEST_TMP_ROOT/plan-limier.XXXXXX")"
+  bin="$tmp/bin"
+  args_file="$tmp/args"
+  expected="$tmp/expected"
+  mkdir -p "$bin"
 
-    GITHUB_OUTPUT="$out" \
-      DEPENDENCY_FILES_CHANGED="$value" \
-      bash "$ROOT/scripts/detect-dependency-files.sh"
+  cat >"$bin/limier" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "${1:-}" = "ci" ] && [ "${2:-}" = "github" ] && [ "${3:-}" = "--help" ]; then
+  echo "  --plan-only   Inspect the diff without running Docker"
+  exit 0
+fi
+printf "%s\n" "$@" >"${FAKE_LIMIER_ARGS:?}"
+EOF
+  chmod +x "$bin/limier"
 
-    assert_eq "changed=$value" "$(cat "$out")" "explicit dependency-files-changed=$value"
-  done
+  (
+    cd "$tmp"
+    PATH="$bin:$PATH" \
+      FAKE_LIMIER_ARGS="$args_file" \
+      OUTPUT_DIR=custom/out \
+      FAIL_ON=needs_review,block \
+      TELEMETRY_MODE=required \
+      LIMIER_CI_ECOSYSTEM=npm \
+      LIMIER_CI_PACKAGE=left-pad \
+      LIMIER_CI_CURRENT=1.0.0 \
+      LIMIER_CI_CANDIDATE=1.1.0 \
+      FIXTURE=fixtures/app \
+      SCENARIO=scenarios/app.yml \
+      RULES=rules/default.yml \
+      MAX_UPDATES=5 \
+      bash "$ROOT/scripts/plan-limier.sh"
+  )
+
+  cat >"$expected" <<'EOF'
+ci
+github
+--plan-only
+--output-dir
+custom/out
+--fail-on
+needs_review,block
+--telemetry-mode
+required
+--ecosystem
+npm
+--package
+left-pad
+--current
+1.0.0
+--candidate
+1.1.0
+--fixture
+fixtures/app
+--scenario
+scenarios/app.yml
+--rules
+rules/default.yml
+--max-updates
+5
+EOF
+
+  diff -u "$expected" "$args_file"
 }
 
-test_detect_dependency_files_rejects_invalid_value() {
-  local tmp out err
+test_plan_limier_rejects_old_binary_without_plan_only() {
+  local tmp bin err
 
-  tmp="$(mktemp -d "$TEST_TMP_ROOT/detect-invalid.XXXXXX")"
-  out="$tmp/github_output"
+  tmp="$(mktemp -d "$TEST_TMP_ROOT/plan-old-bin.XXXXXX")"
+  bin="$tmp/bin"
   err="$tmp/stderr"
+  mkdir -p "$bin"
 
-  if GITHUB_OUTPUT="$out" DEPENDENCY_FILES_CHANGED=treu bash "$ROOT/scripts/detect-dependency-files.sh" 2>"$err"; then
-    fail "invalid dependency-files-changed value unexpectedly succeeded"
+  cat >"$bin/limier" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+echo "Usage: limier ci github [flags]"
+EOF
+  chmod +x "$bin/limier"
+
+  if (
+    cd "$tmp"
+    PATH="$bin:$PATH" bash "$ROOT/scripts/plan-limier.sh" >/dev/null 2>"$err"
+  ); then
+    fail "plan-limier unexpectedly succeeded with a binary lacking --plan-only"
+  fi
+  assert_file_contains "$err" "does not support --plan-only"
+}
+
+test_plan_limier_fetches_missing_pr_commits_including_moved_pr_ref() {
+  local tmp bin origin seed shallow_clone full_clone args_file base_sha orig_head_sha newer_head_sha
+
+  tmp="$(mktemp -d "$TEST_TMP_ROOT/plan-fetch.XXXXXX")"
+  bin="$tmp/bin"
+  origin="$tmp/origin.git"
+  seed="$tmp/seed"
+  shallow_clone="$tmp/shallow"
+  full_clone="$tmp/full"
+  args_file="$tmp/args"
+  mkdir -p "$bin"
+
+  git init --bare -q "$origin"
+  git -C "$origin" config uploadpack.allowAnySHA1InWant true
+  git -C "$origin" config uploadpack.allowReachableSHA1InWant true
+
+  git clone -q "$origin" "$seed"
+  git -C "$seed" config user.email limier@example.test
+  git -C "$seed" config user.name "Limier Test"
+  printf "v0\n" >"$seed/file.txt"
+  git -C "$seed" add file.txt
+  git -C "$seed" commit -q -m initial
+  git -C "$seed" push -q origin HEAD:refs/heads/main
+
+  # Create base commit on main and a PR branch with an original head commit + newer push.
+  printf "v1\n" >"$seed/file.txt"
+  git -C "$seed" add file.txt
+  git -C "$seed" commit -q -m base
+  base_sha="$(git -C "$seed" rev-parse HEAD)"
+  git -C "$seed" push -q origin HEAD:refs/heads/main
+
+  git -C "$seed" checkout -q -b pr-12
+  printf "pr-v1\n" >"$seed/file.txt"
+  git -C "$seed" add file.txt
+  git -C "$seed" commit -q -m "pr head v1"
+  orig_head_sha="$(git -C "$seed" rev-parse HEAD)"
+
+  printf "pr-v2\n" >"$seed/file.txt"
+  git -C "$seed" add file.txt
+  git -C "$seed" commit -q -m "pr head v2"
+  newer_head_sha="$(git -C "$seed" rev-parse HEAD)"
+  git -C "$seed" push -q origin "HEAD:refs/pull/12/head"
+
+  # Move main one commit ahead so a depth=1 clone of main lacks both base_sha and orig_head_sha.
+  git -C "$seed" checkout -q main
+  printf "v2\n" >"$seed/file.txt"
+  git -C "$seed" add file.txt
+  git -C "$seed" commit -q -m "main newer"
+  git -C "$seed" push -q origin HEAD:refs/heads/main
+
+  git clone -q --depth=1 "file://${origin}" "$shallow_clone"
+  if git -C "$shallow_clone" cat-file -e "${base_sha}^{commit}" 2>/dev/null; then
+    fail "shallow test clone unexpectedly already contains base_sha"
+  fi
+  if git -C "$shallow_clone" cat-file -e "${orig_head_sha}^{commit}" 2>/dev/null; then
+    fail "shallow test clone unexpectedly already contains orig_head_sha"
   fi
 
-  assert_file_contains "$err" "Unsupported dependency-files-changed value: treu"
+  cat >"$bin/limier" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "${3:-}" = "--help" ]; then
+  echo "  --plan-only"
+  exit 0
+fi
+printf "%s\n" "$@" >"${FAKE_LIMIER_ARGS:?}"
+EOF
+  chmod +x "$bin/limier"
+
+  # Exercise non-pull_request event name (e.g. pull_request_review) + LIMIER_CI_REPO + moved refs/pull/12/head.
+  PATH="$bin:$PATH" \
+    FAKE_LIMIER_ARGS="$args_file" \
+    OUTPUT_DIR="$tmp/out-shallow" \
+    GITHUB_EVENT_NAME=pull_request_review \
+    LIMIER_CI_REPO="$shallow_clone" \
+    PULL_REQUEST_BASE_SHA="$base_sha" \
+    PULL_REQUEST_HEAD_SHA="$orig_head_sha" \
+    PULL_REQUEST_NUMBER=12 \
+    bash "$ROOT/scripts/plan-limier.sh"
+
+  assert_file_contains "$args_file" "--plan-only"
+  git -C "$shallow_clone" cat-file -e "${base_sha}^{commit}" || fail "base_sha was not fetched into shallow clone"
+  git -C "$shallow_clone" cat-file -e "${orig_head_sha}^{commit}" || fail "orig_head_sha was not fetched after moved refs/pull/12/head"
+  git -C "$shallow_clone" cat-file -e "${newer_head_sha}^{commit}" || fail "refs/pull/12/head was not fetched"
+
+  # Verify a full (non-shallow) clone is NOT turned shallow when fetching a missing PR commit.
+  git clone -q "file://${origin}" "$full_clone"
+  assert_eq "false" "$(git -C "$full_clone" rev-parse --is-shallow-repository)" "pre-fetch full clone shallow state"
+
+  PATH="$bin:$PATH" \
+    FAKE_LIMIER_ARGS="$args_file" \
+    OUTPUT_DIR="$tmp/out-full" \
+    GITHUB_EVENT_NAME=pull_request \
+    LIMIER_CI_REPO="$full_clone" \
+    PULL_REQUEST_BASE_SHA="$base_sha" \
+    PULL_REQUEST_HEAD_SHA="$orig_head_sha" \
+    PULL_REQUEST_NUMBER=12 \
+    bash "$ROOT/scripts/plan-limier.sh"
+
+  git -C "$full_clone" cat-file -e "${orig_head_sha}^{commit}" || fail "orig_head_sha was not fetched into full clone"
+  assert_eq "false" "$(git -C "$full_clone" rev-parse --is-shallow-repository)" "post-fetch full clone shallow state"
 }
 
-test_detect_dependency_files_auto_from_git_diff() {
-  local repo base out
+test_plan_limier_rejects_ambient_ref_overrides_on_pr_event() {
+  local tmp bin err
 
-  repo="$(mktemp -d "$TEST_TMP_ROOT/detect-git.XXXXXX")"
-  git -C "$repo" init -q
-  git -C "$repo" config user.email limier@example.test
-  git -C "$repo" config user.name "Limier Test"
-  printf "hello\n" >"$repo/README.md"
-  git -C "$repo" add README.md
-  git -C "$repo" commit -q -m initial
-  base="$(git -C "$repo" rev-parse HEAD)"
+  tmp="$(mktemp -d "$TEST_TMP_ROOT/plan-ambient-refs.XXXXXX")"
+  bin="$tmp/bin"
+  err="$tmp/stderr"
+  mkdir -p "$bin"
 
-  printf '{"dependencies":{"left-pad":"1.0.0"}}\n' >"$repo/package.json"
-  git -C "$repo" add package.json
-  git -C "$repo" commit -q -m dependency-change
+  cat >"$bin/limier" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+echo "  --plan-only"
+EOF
+  chmod +x "$bin/limier"
 
-  local default_regex
-  default_regex="$(action_default_regex)"
+  if PATH="$bin:$PATH" \
+    OUTPUT_DIR="$tmp/out" \
+    PULL_REQUEST_BASE_SHA=0123456789abcdef0123456789abcdef01234567 \
+    PULL_REQUEST_HEAD_SHA=fedcba9876543210fedcba9876543210fedcba98 \
+    LIMIER_CI_BASE_REF=main \
+    LIMIER_CI_HEAD_REF=HEAD \
+    bash "$ROOT/scripts/plan-limier.sh" >/dev/null 2>"$err"; then
+    fail "plan-limier accepted ambient ref overrides on a PR event without LIMIER_CI_REPO"
+  fi
+  assert_file_contains "$err" "cannot override pull request event SHAs"
 
-  out="$repo/github_output_dep"
-  (
-    cd "$repo"
-    GITHUB_OUTPUT="$out" \
-      DEPENDENCY_FILES_CHANGED=auto \
-      DEPENDENCY_FILE_REGEX="$default_regex" \
-      GITHUB_EVENT_NAME=pull_request \
-      PULL_REQUEST_BASE_SHA="$base" \
-      bash "$ROOT/scripts/detect-dependency-files.sh"
-  )
-  assert_eq "changed=true" "$(cat "$out")" "dependency file diff"
+  if PATH="$bin:$PATH" \
+    OUTPUT_DIR="$tmp/out" \
+    PULL_REQUEST_BASE_SHA=0123456789abcdef0123456789abcdef01234567 \
+    PULL_REQUEST_HEAD_SHA=fedcba9876543210fedcba9876543210fedcba98 \
+    LIMIER_CI_REPO="$tmp" \
+    LIMIER_CI_BASE_REF=main \
+    bash "$ROOT/scripts/plan-limier.sh" >/dev/null 2>"$err"; then
+    fail "plan-limier accepted partial LIMIER_CI_BASE_REF override on a PR event"
+  fi
+  assert_file_contains "$err" "must both be set"
+}
 
-  git -C "$repo" reset -q --hard "$base"
-  printf '[project]\nname = "demo"\n' >"$repo/pyproject.toml"
-  git -C "$repo" add pyproject.toml
-  git -C "$repo" commit -q -m pyproject-change
+test_scripts_reject_invalid_max_updates() {
+  local tmp bin err bad
 
-  out="$repo/github_output_pyproject"
-  (
-    cd "$repo"
-    GITHUB_OUTPUT="$out" \
-      DEPENDENCY_FILES_CHANGED=auto \
-      DEPENDENCY_FILE_REGEX="$default_regex" \
-      GITHUB_EVENT_NAME=pull_request \
-      PULL_REQUEST_BASE_SHA="$base" \
-      bash "$ROOT/scripts/detect-dependency-files.sh"
-  )
-  assert_eq "changed=true" "$(cat "$out")" "pyproject.toml dependency diff"
+  tmp="$(mktemp -d "$TEST_TMP_ROOT/max-updates.XXXXXX")"
+  bin="$tmp/bin"
+  err="$tmp/stderr"
+  mkdir -p "$bin"
 
-  git -C "$repo" reset -q --hard "$base"
-  mkdir -p "$repo/docs"
-  printf "notes\n" >"$repo/docs/readme.md"
-  git -C "$repo" add docs/readme.md
-  git -C "$repo" commit -q -m docs-change
+  cat >"$bin/limier" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+echo "  --plan-only"
+EOF
+  chmod +x "$bin/limier"
 
-  out="$repo/github_output_docs"
-  (
-    cd "$repo"
-    GITHUB_OUTPUT="$out" \
-      DEPENDENCY_FILES_CHANGED=auto \
-      DEPENDENCY_FILE_REGEX="$default_regex" \
-      GITHUB_EVENT_NAME=pull_request \
-      PULL_REQUEST_BASE_SHA="$base" \
-      bash "$ROOT/scripts/detect-dependency-files.sh"
-  )
-  assert_eq "changed=false" "$(cat "$out")" "non-dependency file diff"
+  for bad in 0 -1 abc 1.5 " 2"; do
+    if PATH="$bin:$PATH" OUTPUT_DIR="$tmp/out" MAX_UPDATES="$bad" \
+      bash "$ROOT/scripts/plan-limier.sh" >/dev/null 2>"$err"; then
+      fail "plan-limier accepted invalid max-updates=[$bad]"
+    fi
+    assert_file_contains "$err" "Unsupported max-updates value"
 
-  # Files that limier's git-diff parser reviews must also trigger the action.
-  local file
-  for file in .npmrc uv.lock npm-shrinkwrap.json pip.conf .cargo/config.toml requirements/dev.txt dev-requirements.txt Requirements.TXT go.mod "naïve/requirements.txt"; do
-    git -C "$repo" reset -q --hard "$base"
-    mkdir -p "$repo/$(dirname "$file")"
-    printf "x\n" >"$repo/$file"
-    git -C "$repo" add "$file"
-    git -C "$repo" commit -q -m "change $file"
-
-    out="$repo/github_output_parser_file"
-    rm -f "$out"
-    (
-      cd "$repo"
-      GITHUB_OUTPUT="$out" \
-        DEPENDENCY_FILES_CHANGED=auto \
-        DEPENDENCY_FILE_REGEX="$default_regex" \
-        GITHUB_EVENT_NAME=pull_request \
-        PULL_REQUEST_BASE_SHA="$base" \
-        bash "$ROOT/scripts/detect-dependency-files.sh"
-    )
-    assert_eq "changed=true" "$(cat "$out")" "$file dependency diff"
+    if PATH="$bin:$PATH" OUTPUT_DIR="$tmp/out" MAX_UPDATES="$bad" \
+      bash "$ROOT/scripts/run-limier.sh" >/dev/null 2>"$err"; then
+      fail "run-limier accepted invalid max-updates=[$bad]"
+    fi
+    assert_file_contains "$err" "Unsupported max-updates value"
   done
 }
 
-test_detect_dependency_files_sees_renames_out_of_limier_config() {
-  local repo base out
+test_scripts_reject_unsafe_output_dir() {
+  local tmp bin target err
 
-  repo="$(mktemp -d "$TEST_TMP_ROOT/detect-rename.XXXXXX")"
-  git -C "$repo" init -q
-  git -C "$repo" config user.email limier@example.test
-  git -C "$repo" config user.name "Limier Test"
-  mkdir -p "$repo/.limier"
-  printf "version: 1\n" >"$repo/.limier/rules.yml"
-  git -C "$repo" add .limier/rules.yml
-  git -C "$repo" commit -q -m initial
-  base="$(git -C "$repo" rev-parse HEAD)"
-  git -C "$repo" mv .limier/rules.yml rules-old.yml
-  git -C "$repo" commit -q -m rename
+  tmp="$(mktemp -d "$TEST_TMP_ROOT/unsafe-out.XXXXXX")"
+  bin="$tmp/bin"
+  target="$tmp/target"
+  err="$tmp/stderr"
+  mkdir -p "$bin" "$target" "$tmp/nested-out"
+  printf "do not touch\n" >"$target/comment.md"
+  ln -s "$target" "$tmp/symlink-out"
+  ln -s "$target" "$tmp/nested-out/evidence"
 
-  out="$repo/github_output"
-  (
-    cd "$repo"
-    GITHUB_OUTPUT="$out" \
-      DEPENDENCY_FILE_REGEX="$(action_default_regex)" \
-      GITHUB_EVENT_NAME=pull_request \
-      PULL_REQUEST_BASE_SHA="$base" \
-      bash "$ROOT/scripts/detect-dependency-files.sh"
-  )
-  assert_eq "changed=true" "$(cat "$out")" "rename out of .limier/"
-}
+  cat >"$bin/limier" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+echo "  --plan-only"
+EOF
+  chmod +x "$bin/limier"
 
-test_detect_dependency_files_survives_missing_base_commit() {
-  local repo missing out value
-
-  repo="$(mktemp -d "$TEST_TMP_ROOT/detect-missing-base.XXXXXX")"
-  git -C "$repo" init -q
-  git -C "$repo" config user.email limier@example.test
-  git -C "$repo" config user.name "Limier Test"
-  git -C "$repo" commit -q --allow-empty -m initial
-  missing=0123456789abcdef0123456789abcdef01234567
-
-  # No origin remote: the fetch fails, but the step must still report a value.
-  for value in true unknown auto; do
-    out="$repo/github_output_$value"
-    (
-      cd "$repo"
-      GITHUB_OUTPUT="$out" \
-        DEPENDENCY_FILES_CHANGED="$value" \
-        DEPENDENCY_FILE_REGEX="$(action_default_regex)" \
-        GITHUB_EVENT_NAME=pull_request \
-        PULL_REQUEST_BASE_SHA="$missing" \
-        bash "$ROOT/scripts/detect-dependency-files.sh" >/dev/null 2>&1
-    ) || fail "detect failed for dependency-files-changed=$value with a missing base commit"
+  for bad_dir in "$tmp/symlink-out" "$tmp/symlink-out/sub" "$tmp/nested-out" "a/../b" "." "/"; do
+    if PATH="$bin:$PATH" OUTPUT_DIR="$bad_dir" \
+      bash "$ROOT/scripts/plan-limier.sh" >/dev/null 2>"$err"; then
+      fail "plan-limier accepted unsafe OUTPUT_DIR=[$bad_dir]"
+    fi
+    if PATH="$bin:$PATH" OUTPUT_DIR="$bad_dir" \
+      bash "$ROOT/scripts/run-limier.sh" >/dev/null 2>"$err"; then
+      fail "run-limier accepted unsafe OUTPUT_DIR=[$bad_dir]"
+    fi
+    if OUTPUT_DIR="$bad_dir" \
+      bash "$ROOT/scripts/write-fallback-rerun.sh" >/dev/null 2>"$err"; then
+      fail "write-fallback-rerun accepted unsafe OUTPUT_DIR=[$bad_dir]"
+    fi
   done
 
-  assert_eq "changed=true" "$(cat "$repo/github_output_true")" "explicit true with missing base"
-  assert_eq "changed=unknown" "$(cat "$repo/github_output_unknown")" "explicit unknown with missing base"
-  assert_eq "changed=unknown" "$(cat "$repo/github_output_auto")" "auto with missing base"
+  assert_file_contains "$target/comment.md" "do not touch"
 }
 
-test_run_limier_maps_inputs_to_cli_args() {
+test_write_fallback_rerun_wipes_stale_outputs_and_writes_pr_number() {
+  local tmp out gh_out
+
+  tmp="$(mktemp -d "$TEST_TMP_ROOT/fallback.XXXXXX")"
+  out="$tmp/out"
+  gh_out="$tmp/github_output"
+  mkdir -p "$out/evidence" "$out/updates/01-npm-left-pad"
+
+  printf "good_to_go stale\n" >"$out/comment.md"
+  printf "good_to_go stale\n" >"$out/build-summary.md"
+  printf '{"operator_recommendation":"good_to_go"}\n' >"$out/report.json"
+  printf "stale\n" >"$out/evidence/run.log"
+  printf "{}\n" >"$out/updates/01-npm-left-pad/report.json"
+
+  OUTPUT_DIR="$out" \
+    PULL_REQUEST_NUMBER=42 \
+    GITHUB_OUTPUT="$gh_out" \
+    bash "$ROOT/scripts/write-fallback-rerun.sh"
+
+  [ ! -e "$out/report.json" ] || fail "fallback left stale report.json behind"
+  [ ! -e "$out/evidence" ] || fail "fallback left stale evidence/ behind"
+  [ ! -e "$out/updates" ] || fail "fallback left stale updates/ behind"
+
+  assert_file_contains "$out/comment.md" 'Status: `rerun`'
+  assert_file_not_contains "$out/comment.md" "good_to_go"
+  assert_file_contains "$out/build-summary.md" 'Operator recommendation: `rerun`'
+  assert_eq "42" "$(cat "$out/pr.txt")" "fallback pr.txt"
+  assert_file_contains "$out/status.json" '"status": "rerun"'
+  assert_file_contains "$out/status.json" '"pr_number": 42'
+  assert_file_contains "$out/status.json" '"policy_exit_code": 2'
+  if command -v jq >/dev/null 2>&1; then
+    jq -e '.status == "rerun" and .operator_recommendation == "rerun" and .policy_exit_code == 2 and .pr_number == 42' "$out/status.json" >/dev/null
+  fi
+  assert_file_contains "$gh_out" "wrote=true"
+  assert_file_contains "$gh_out" "comment-path=${out}/comment.md"
+  assert_file_contains "$gh_out" "status-path=${out}/status.json"
+}
+
+test_run_limier_maps_inputs_and_resolved_shas_to_cli_args() {
   local tmp bin args_file expected
 
   tmp="$(mktemp -d "$TEST_TMP_ROOT/run-limier.XXXXXX")"
@@ -274,19 +434,20 @@ printf "%s\n" "$@" >"${FAKE_LIMIER_ARGS:?}"
 EOF
   chmod +x "$bin/limier"
 
-  PATH="$bin:$PATH" \
-    FAKE_LIMIER_ARGS="$args_file" \
-    OUTPUT_DIR=custom/out \
-    FAIL_ON=needs_review,block \
-    LIMIER_CI_DEPENDENCY_FILES_CHANGED=true \
-    LIMIER_CI_ECOSYSTEM=npm \
-    LIMIER_CI_PACKAGE=left-pad \
-    LIMIER_CI_CURRENT=1.0.0 \
-    LIMIER_CI_CANDIDATE=1.1.0 \
-    FIXTURE=fixtures/app \
-    SCENARIO=scenarios/app.yml \
-    RULES=rules/default.yml \
-    bash "$ROOT/scripts/run-limier.sh"
+  (
+    cd "$tmp"
+    PATH="$bin:$PATH" \
+      FAKE_LIMIER_ARGS="$args_file" \
+      OUTPUT_DIR=custom/out \
+      FAIL_ON=needs_review,block \
+      RESOLVED_BASE_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+      RESOLVED_HEAD_SHA=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb \
+      FIXTURE=fixtures/app \
+      SCENARIO=scenarios/app.yml \
+      RULES=rules/default.yml \
+      MAX_UPDATES=12 \
+      bash "$ROOT/scripts/run-limier.sh"
+  )
 
   cat >"$expected" <<'EOF'
 ci
@@ -297,36 +458,38 @@ custom/out
 needs_review,block
 --telemetry-mode
 required
---dependency-files-changed
-true
---ecosystem
-npm
---package
-left-pad
---current
-1.0.0
---candidate
-1.1.0
+--base-ref
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+--head-ref
+bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 --fixture
 fixtures/app
 --scenario
 scenarios/app.yml
 --rules
 rules/default.yml
+--max-updates
+12
 EOF
 
   diff -u "$expected" "$args_file"
 }
 
 test_run_limier_preserves_required_ci_environment_under_sudo() {
-  local tmp bin args_file output_value log_value docker_value chown_log
+  local tmp bin args_file output_value event_name_value event_path_value base_ref_value head_ref_value repo_value log_value docker_value token_value chown_log
 
   tmp="$(mktemp -d "$TEST_TMP_ROOT/run-limier-root.XXXXXX")"
   bin="$tmp/bin"
   args_file="$tmp/args"
   output_value="$tmp/github_output_value"
+  event_name_value="$tmp/event_name_value"
+  event_path_value="$tmp/event_path_value"
+  base_ref_value="$tmp/base_ref_value"
+  head_ref_value="$tmp/head_ref_value"
+  repo_value="$tmp/repo_value"
   log_value="$tmp/log_level_value"
   docker_value="$tmp/docker_host_value"
+  token_value="$tmp/github_token_value"
   chown_log="$tmp/chown_log"
   mkdir -p "$bin"
 
@@ -336,8 +499,14 @@ set -euo pipefail
 mkdir -p "$tmp/out"
 printf "%s\n" "\$@" >"$args_file"
 printf "%s\n" "\${GITHUB_OUTPUT:-}" >"$output_value"
+printf "%s\n" "\${GITHUB_EVENT_NAME:-}" >"$event_name_value"
+printf "%s\n" "\${GITHUB_EVENT_PATH:-}" >"$event_path_value"
+printf "%s\n" "\${LIMIER_CI_BASE_REF:-}" >"$base_ref_value"
+printf "%s\n" "\${LIMIER_CI_HEAD_REF:-}" >"$head_ref_value"
+printf "%s\n" "\${LIMIER_CI_REPO:-}" >"$repo_value"
 printf "%s\n" "\${LIMIER_LOG_LEVEL:-}" >"$log_value"
 printf "%s\n" "\${DOCKER_HOST:-}" >"$docker_value"
+printf "%s\n" "\${GITHUB_TOKEN:-}" >"$token_value"
 EOF
   chmod +x "$bin/limier"
 
@@ -363,7 +532,13 @@ EOF
     OUTPUT_DIR="$tmp/out" \
     TELEMETRY_MODE=required \
     TELEMETRY_RUN_AS_ROOT=true \
+    GITHUB_EVENT_NAME=pull_request \
+    GITHUB_EVENT_PATH="$tmp/event.json" \
     GITHUB_OUTPUT="$tmp/github_output" \
+    GITHUB_TOKEN="ghs_must_not_be_forwarded" \
+    LIMIER_CI_BASE_REF=abc123 \
+    LIMIER_CI_HEAD_REF=def456 \
+    LIMIER_CI_REPO="$tmp/repo" \
     LIMIER_LOG_LEVEL=debug \
     DOCKER_HOST=unix:///custom/docker.sock \
     bash "$ROOT/scripts/run-limier.sh"
@@ -371,8 +546,15 @@ EOF
   assert_file_contains "$args_file" "--telemetry-mode"
   assert_file_contains "$args_file" "required"
   assert_eq "$tmp/github_output" "$(cat "$output_value")" "root GITHUB_OUTPUT"
+  assert_eq "pull_request" "$(cat "$event_name_value")" "root GITHUB_EVENT_NAME"
+  assert_eq "$tmp/event.json" "$(cat "$event_path_value")" "root GITHUB_EVENT_PATH"
+  assert_eq "abc123" "$(cat "$base_ref_value")" "root LIMIER_CI_BASE_REF"
+  assert_eq "def456" "$(cat "$head_ref_value")" "root LIMIER_CI_HEAD_REF"
+  assert_eq "$tmp/repo" "$(cat "$repo_value")" "root LIMIER_CI_REPO"
   assert_eq "debug" "$(cat "$log_value")" "root LIMIER_LOG_LEVEL"
   assert_eq "unix:///custom/docker.sock" "$(cat "$docker_value")" "root DOCKER_HOST"
+  assert_eq "" "$(cat "$token_value")" "root GITHUB_TOKEN must not be forwarded"
+  assert_file_contains "$chown_log" "-hR"
   assert_file_contains "$chown_log" "$tmp/out"
 }
 
@@ -433,7 +615,7 @@ EOF
 }
 
 test_install_limier_verifies_release_checksum_manifest() {
-  local tmp platform version archive archive_path build_dir bin curl_bin checksum manifest installed
+  local tmp platform version archive archive_path build_dir bin checksum manifest installed
 
   tmp="$(mktemp -d "$TEST_TMP_ROOT/install-remote.XXXXXX")"
   platform="$(platform_suffix)"
@@ -468,31 +650,12 @@ url=""
 write_out=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    -o)
-      out="$2"
-      shift 2
-      ;;
-    -w)
-      write_out="$2"
-      shift 2
-      ;;
-    -H)
-      shift 2
-      ;;
-    --retry | --retry-delay)
-      shift 2
-      ;;
-    --retry=* | --retry-delay=*)
-      echo "option $1: is unknown" >&2
-      exit 2
-      ;;
-    -*)
-      shift
-      ;;
-    *)
-      url="$1"
-      shift
-      ;;
+    -o) out="$2"; shift 2 ;;
+    -w) write_out="$2"; shift 2 ;;
+    -H | --retry | --retry-delay) shift 2 ;;
+    --retry=* | --retry-delay=*) echo "option $1: is unknown" >&2; exit 2 ;;
+    -*) shift ;;
+    *) url="$1"; shift ;;
   esac
 done
 
@@ -573,35 +736,19 @@ EOF
   cat >"$bin/curl" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-
 out=""
 url=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    -o)
-      out="$2"
-      shift 2
-      ;;
-    -H | -w | --retry | --retry-delay)
-      shift 2
-      ;;
-    -*)
-      shift
-      ;;
-    *)
-      url="$1"
-      shift
-      ;;
+    -o) out="$2"; shift 2 ;;
+    -H | -w | --retry | --retry-delay) shift 2 ;;
+    -*) shift ;;
+    *) url="$1"; shift ;;
   esac
 done
-
 case "$url" in
-  https://github.com/room215/limier/releases/download/v1.2.3/*.tar.gz)
-    cp "${FAKE_ARCHIVE:?}" "$out"
-    ;;
-  *)
-    exit 22
-    ;;
+  https://github.com/room215/limier/releases/download/v1.2.3/*.tar.gz) cp "${FAKE_ARCHIVE:?}" "$out" ;;
+  *) exit 22 ;;
 esac
 EOF
   chmod +x "$bin/curl"
@@ -623,6 +770,7 @@ test_install_limier_prefers_pinned_checksums() {
   tmp="$(mktemp -d "$TEST_TMP_ROOT/install-pinned.XXXXXX")"
   platform="$(platform_suffix)"
   version="$(action_default_version)"
+  [ -n "$version" ] || fail "failed to read limier-version default from action.yml"
   [ -f "$ROOT/checksums/${version}.SHA256SUMS" ] || fail "no pinned checksums for default version $version"
   archive="limier_${version}_${platform}.tar.gz"
   archive_path="$tmp/$archive"
@@ -632,8 +780,6 @@ test_install_limier_prefers_pinned_checksums() {
   err="$tmp/stderr"
   mkdir -p "$build_dir" "$bin"
 
-  # A forged archive with a matching release manifest must still fail, because
-  # the checksums shipped with the action win.
   printf '#!/usr/bin/env bash\nexit 0\n' >"$build_dir/limier"
   chmod +x "$build_dir/limier"
   tar -C "$build_dir" -czf "$archive_path" limier
@@ -678,7 +824,7 @@ test_install_limier_rejects_non_tag_versions() {
   tmp="$(mktemp -d "$TEST_TMP_ROOT/install-bad-version.XXXXXX")"
   err="$tmp/stderr"
 
-  if RUNNER_TEMP="$tmp/runner" LIMIER_VERSION="../checksums/v0.4.1" \
+  if RUNNER_TEMP="$tmp/runner" LIMIER_VERSION="../checksums/v0.5.0" \
     bash "$ROOT/scripts/install-limier.sh" >/dev/null 2>"$err"; then
     fail "install accepted a version with a path in it"
   fi
@@ -691,12 +837,14 @@ test_install_limier_rejects_non_tag_versions() {
   assert_file_contains "$err" "limier-version is empty"
 }
 
-run_case "detect explicit dependency-file values" test_detect_dependency_files_explicit_values
-run_case "detect rejects invalid dependency-file value" test_detect_dependency_files_rejects_invalid_value
-run_case "detect auto mode from git diff" test_detect_dependency_files_auto_from_git_diff
-run_case "detect sees renames out of .limier/" test_detect_dependency_files_sees_renames_out_of_limier_config
-run_case "detect survives a missing base commit" test_detect_dependency_files_survives_missing_base_commit
-run_case "run-limier maps action inputs" test_run_limier_maps_inputs_to_cli_args
+run_case "plan-limier passes --plan-only and inputs" test_plan_limier_passes_plan_only_and_inputs
+run_case "plan-limier rejects old binaries without --plan-only" test_plan_limier_rejects_old_binary_without_plan_only
+run_case "plan-limier fetches missing PR commits including moved PR ref" test_plan_limier_fetches_missing_pr_commits_including_moved_pr_ref
+run_case "plan-limier rejects ambient ref overrides on PR events" test_plan_limier_rejects_ambient_ref_overrides_on_pr_event
+run_case "scripts reject invalid max-updates values" test_scripts_reject_invalid_max_updates
+run_case "scripts reject unsafe output-dir paths" test_scripts_reject_unsafe_output_dir
+run_case "write-fallback-rerun wipes stale outputs and writes pr.txt" test_write_fallback_rerun_wipes_stale_outputs_and_writes_pr_number
+run_case "run-limier maps inputs and resolved SHAs" test_run_limier_maps_inputs_and_resolved_shas_to_cli_args
 run_case "run-limier preserves CI environment under sudo" test_run_limier_preserves_required_ci_environment_under_sudo
 run_case "telemetry off skips host setup" test_setup_telemetry_off_skips_host_setup
 run_case "telemetry rejects unknown mode" test_setup_telemetry_rejects_unknown_mode

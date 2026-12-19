@@ -19,7 +19,10 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Check shell scripts
-        run: bash -n scripts/*.sh
+        run: |
+          for f in scripts/*.sh; do
+            bash -n "$f"
+          done
       - name: Run script tests
         run: tests/run.sh
 
@@ -39,7 +42,12 @@ jobs:
           set -euo pipefail
 
           if [ "${1:-}" = "version" ]; then
-            echo "limier smoke"
+            echo "limier smoke v0.5.0"
+            exit 0
+          fi
+
+          if [ "${1:-}" = "ci" ] && [ "${2:-}" = "github" ] && [ "${3:-}" = "--help" ]; then
+            echo "  --plan-only   Inspect the diff without running Docker"
             exit 0
           fi
 
@@ -50,71 +58,162 @@ jobs:
 
           output_dir="out/limier"
           telemetry_mode=""
-          dep_files_changed=""
+          plan_only=false
+          base_ref=""
+          head_ref=""
           while [ "$#" -gt 0 ]; do
             case "$1" in
-              --output-dir)
-                output_dir="$2"
-                shift 2
-                ;;
-              --telemetry-mode)
-                telemetry_mode="$2"
-                shift 2
-                ;;
-              --dependency-files-changed)
-                dep_files_changed="$2"
-                shift 2
-                ;;
-              *)
-                shift
-                ;;
+              --output-dir) output_dir="$2"; shift 2 ;;
+              --telemetry-mode) telemetry_mode="$2"; shift 2 ;;
+              --base-ref) base_ref="$2"; shift 2 ;;
+              --head-ref) head_ref="$2"; shift 2 ;;
+              --plan-only) plan_only=true; shift ;;
+              *) shift ;;
             esac
           done
 
-          if [ "$dep_files_changed" = "false" ]; then
+          if [ "$plan_only" = true ]; then
             if [ "$(id -u)" -eq 0 ]; then
-              echo "non-dependency PR unexpectedly ran Limier as root" >&2
+              echo "plan-only unexpectedly ran as root" >&2
               exit 64
             fi
-            mkdir -p "$output_dir"
-            printf "# Limier Build Summary\n\n- Status: \`not_applicable\`\n" > "$output_dir/build-summary.md"
-            printf "# Limier Summary\n" > "$output_dir/summary.md"
-            printf "# Limier Comment\n" > "$output_dir/comment.md"
-            printf '{"status":"not_applicable","operator_recommendation":"good_to_go","policy_exit_code":0}\n' > "$output_dir/status.json"
-            if [ -n "${GITHUB_OUTPUT:-}" ]; then
-              {
-                echo "status=not_applicable"
-                echo "operator-recommendation=good_to_go"
-                echo "build-summary-path=$output_dir/build-summary.md"
-                echo "summary-path=$output_dir/summary.md"
-                echo "comment-path=$output_dir/comment.md"
-                echo "status-path=$output_dir/status.json"
-                echo "policy-exit-code=0"
-              } >> "$GITHUB_OUTPUT"
-            fi
-            exit 0
+
+            case "$output_dir" in
+              *skip*)
+                mkdir -p "$output_dir"
+                printf "# Limier Build Summary\n\n- Status: \`not_applicable\`\n" > "$output_dir/build-summary.md"
+                printf "# Limier Summary\n" > "$output_dir/summary.md"
+                printf "# Limier Comment (not_applicable)\n" > "$output_dir/comment.md"
+                printf '{"status":"not_applicable","operator_recommendation":"good_to_go","policy_exit_code":0}\n' > "$output_dir/status.json"
+                if [ -n "${GITHUB_OUTPUT:-}" ]; then
+                  {
+                    echo "needs-run=false"
+                    echo "status=not_applicable"
+                    echo "operator-recommendation=good_to_go"
+                    echo "report-path="
+                    echo "build-summary-path=$output_dir/build-summary.md"
+                    echo "summary-path=$output_dir/summary.md"
+                    echo "comment-path=$output_dir/comment.md"
+                    echo "status-path=$output_dir/status.json"
+                    echo "policy-exit-code=0"
+                  } >> "$GITHUB_OUTPUT"
+                fi
+                exit 0
+                ;;
+              *plan-needs-review*)
+                mkdir -p "$output_dir"
+                printf "# Limier Build Summary\n\n- Status: \`needs_review\`\n" > "$output_dir/build-summary.md"
+                printf "# Limier Summary\n" > "$output_dir/summary.md"
+                printf "# Limier Comment (plan needs_review .npmrc)\n" > "$output_dir/comment.md"
+                printf '{"status":"needs_review","operator_recommendation":"needs_review","policy_exit_code":1}\n' > "$output_dir/status.json"
+                if [ -n "${GITHUB_OUTPUT:-}" ]; then
+                  {
+                    echo "needs-run=false"
+                    echo "status=needs_review"
+                    echo "operator-recommendation=needs_review"
+                    echo "report-path="
+                    echo "build-summary-path=$output_dir/build-summary.md"
+                    echo "summary-path=$output_dir/summary.md"
+                    echo "comment-path=$output_dir/comment.md"
+                    echo "status-path=$output_dir/status.json"
+                    echo "policy-exit-code=1"
+                  } >> "$GITHUB_OUTPUT"
+                fi
+                exit 1
+                ;;
+              *plan-rerun*)
+                mkdir -p "$output_dir"
+                printf "# Limier Build Summary\n\n- Status: \`rerun\`\n" > "$output_dir/build-summary.md"
+                printf "# Limier Summary\n" > "$output_dir/summary.md"
+                printf "# Limier Comment (plan rerun missing commit)\n" > "$output_dir/comment.md"
+                printf '{"status":"rerun","operator_recommendation":"rerun","policy_exit_code":2}\n' > "$output_dir/status.json"
+                if [ -n "${GITHUB_OUTPUT:-}" ]; then
+                  {
+                    echo "needs-run=false"
+                    echo "status=rerun"
+                    echo "operator-recommendation=rerun"
+                    echo "report-path="
+                    echo "build-summary-path=$output_dir/build-summary.md"
+                    echo "summary-path=$output_dir/summary.md"
+                    echo "comment-path=$output_dir/comment.md"
+                    echo "status-path=$output_dir/status.json"
+                    echo "policy-exit-code=2"
+                  } >> "$GITHUB_OUTPUT"
+                fi
+                exit 2
+                ;;
+              *plan-crash*)
+                echo "simulated plan crash before writing outputs" >&2
+                exit 1
+                ;;
+              *grouped*)
+                if [ -n "${GITHUB_OUTPUT:-}" ]; then
+                  {
+                    echo "needs-run=true"
+                    echo "resolved-base-sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                    echo "resolved-head-sha=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                    echo "planned-upgrades=2"
+                  } >> "$GITHUB_OUTPUT"
+                fi
+                exit 0
+                ;;
+              *)
+                if [ -n "${GITHUB_OUTPUT:-}" ]; then
+                  {
+                    echo "needs-run=true"
+                    echo "resolved-base-sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                    echo "resolved-head-sha=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                    echo "planned-upgrades=1"
+                  } >> "$GITHUB_OUTPUT"
+                fi
+                exit 0
+                ;;
+            esac
           fi
+
+          case "$output_dir" in
+            *run-crash*)
+              echo "simulated run crash before writing outputs" >&2
+              exit 1
+              ;;
+          esac
 
           if [ "$(id -u)" -ne 0 ]; then
             echo "required telemetry smoke did not run Limier with elevated privileges" >&2
             exit 64
           fi
-
           if [ "$telemetry_mode" != required ]; then
             echo "telemetry mode = $telemetry_mode, want required" >&2
+            exit 64
+          fi
+          if [ "$base_ref" != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" ] || [ "$head_ref" != "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" ]; then
+            echo "resolved SHAs were not forwarded to run step: base=$base_ref head=$head_ref" >&2
             exit 64
           fi
 
           mkdir -p "$output_dir"
           printf "# Limier Build Summary\n\n- Status: \`ran\`\n" > "$output_dir/build-summary.md"
           printf "# Limier Summary\n" > "$output_dir/summary.md"
-          printf "# Limier Comment\n" > "$output_dir/comment.md"
+          printf "# Limier Comment (ran)\n" > "$output_dir/comment.md"
           printf '{"status":"ran","operator_recommendation":"good_to_go","policy_exit_code":0}\n' > "$output_dir/status.json"
+
+          report_out="$output_dir/report.json"
+          case "$output_dir" in
+            *grouped*)
+              mkdir -p "$output_dir/updates/01-npm-left-pad"
+              printf '{"operator_recommendation":"good_to_go"}\n' > "$output_dir/updates/01-npm-left-pad/report.json"
+              report_out=""
+              ;;
+            *)
+              printf '{"operator_recommendation":"good_to_go"}\n' > "$output_dir/report.json"
+              ;;
+          esac
 
           if [ -n "${GITHUB_OUTPUT:-}" ]; then
             {
               echo "status=ran"
               echo "operator-recommendation=good_to_go"
+              echo "report-path=$report_out"
               echo "build-summary-path=$output_dir/build-summary.md"
               echo "summary-path=$output_dir/summary.md"
               echo "comment-path=$output_dir/comment.md"
@@ -125,44 +224,214 @@ jobs:
           EOF
           chmod +x "$RUNNER_TEMP/fake-limier/limier"
           echo "path=$RUNNER_TEMP/fake-limier/limier" >> "$GITHUB_OUTPUT"
-      - name: Run local action
+
+      - name: Run local action (runnable single-upgrade PR)
         id: limier
         uses: ./
         with:
           limier-binary: ${{ steps.fake-limier.outputs.path }}
-          dependency-files-changed: "true"
-          ecosystem: npm
-          package: left-pad
-          current: 1.0.0
-          candidate: 1.1.0
           upload-artifact: "false"
           output-dir: out/limier-smoke
-      - name: Assert action outputs
+
+      - name: Assert runnable action outputs
         shell: bash
         run: |
           set -euo pipefail
           test "${{ steps.limier.outputs.status }}" = "ran"
           test "${{ steps.limier.outputs.operator-recommendation }}" = "good_to_go"
+          test "${{ steps.limier.outputs.policy-exit-code }}" = "0"
+          test "${{ steps.limier.outputs.report-path }}" = "out/limier-smoke/report.json"
           test "${{ steps.limier.outputs.summary-path }}" = "out/limier-smoke/summary.md"
+          test -f out/limier-smoke/report.json
           test -f out/limier-smoke/build-summary.md
           test -f out/limier-smoke/summary.md
           test -f out/limier-smoke/comment.md
           test -f out/limier-smoke/status.json
-      - name: Run local action for non-dependency PR
+
+      - name: Run local action (grouped PR leaves top-level report-path empty)
+        id: limier-grouped
+        uses: ./
+        with:
+          limier-binary: ${{ steps.fake-limier.outputs.path }}
+          upload-artifact: "false"
+          output-dir: out/limier-grouped
+
+      - name: Assert grouped PR action outputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${{ steps.limier-grouped.outputs.status }}" = "ran"
+          test "${{ steps.limier-grouped.outputs.operator-recommendation }}" = "good_to_go"
+          test "${{ steps.limier-grouped.outputs.policy-exit-code }}" = "0"
+          test -z "${{ steps.limier-grouped.outputs.report-path }}"
+          test -f out/limier-grouped/updates/01-npm-left-pad/report.json
+          test -f out/limier-grouped/status.json
+
+      - name: Run local action (non-dependency PR skips root telemetry)
         id: limier-skip
         uses: ./
         with:
           limier-binary: ${{ steps.fake-limier.outputs.path }}
-          dependency-files-changed: "false"
           upload-artifact: "false"
           output-dir: out/limier-skip
-      - name: Assert non-dependency PR skipped root telemetry
+
+      - name: Assert non-dependency PR outputs
         shell: bash
         run: |
           set -euo pipefail
           test "${{ steps.limier-skip.outputs.status }}" = "not_applicable"
           test "${{ steps.limier-skip.outputs.operator-recommendation }}" = "good_to_go"
+          test "${{ steps.limier-skip.outputs.policy-exit-code }}" = "0"
           test -f out/limier-skip/status.json
+
+      - name: Run local action (plan-decided needs_review policy failure)
+        id: limier-plan-needs-review
+        continue-on-error: true
+        uses: ./
+        with:
+          limier-binary: ${{ steps.fake-limier.outputs.path }}
+          fail-on: needs_review,block,rerun
+          upload-artifact: "false"
+          output-dir: out/limier-plan-needs-review
+
+      - name: Assert plan-decided needs_review policy failure preserves plan outputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${{ steps.limier-plan-needs-review.outcome }}" = "failure"
+          test "${{ steps.limier-plan-needs-review.outputs.status }}" = "needs_review"
+          test "${{ steps.limier-plan-needs-review.outputs.operator-recommendation }}" = "needs_review"
+          test "${{ steps.limier-plan-needs-review.outputs.policy-exit-code }}" = "1"
+          grep -Fq "plan needs_review .npmrc" out/limier-plan-needs-review/comment.md
+
+      - name: Run local action (plan-decided rerun preserves plan outputs)
+        id: limier-plan-rerun
+        continue-on-error: true
+        uses: ./
+        with:
+          limier-binary: ${{ steps.fake-limier.outputs.path }}
+          upload-artifact: "false"
+          output-dir: out/limier-plan-rerun
+
+      - name: Assert plan-decided rerun preserves plan outputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${{ steps.limier-plan-rerun.outcome }}" = "failure"
+          test "${{ steps.limier-plan-rerun.outputs.status }}" = "rerun"
+          test "${{ steps.limier-plan-rerun.outputs.operator-recommendation }}" = "rerun"
+          test "${{ steps.limier-plan-rerun.outputs.policy-exit-code }}" = "2"
+          grep -Fq "plan rerun missing commit" out/limier-plan-rerun/comment.md
+
+      - name: Seed stale outputs before install, plan, and run crash tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          for dir in out/limier-install-fail out/limier-plan-crash out/limier-run-crash; do
+            mkdir -p "$dir/evidence"
+            printf "good_to_go stale comment\n" > "$dir/comment.md"
+            printf "good_to_go stale summary\n" > "$dir/build-summary.md"
+            printf '{"operator_recommendation":"good_to_go"}\n' > "$dir/report.json"
+            printf "stale evidence\n" > "$dir/evidence/stale.log"
+          done
+
+      - name: Run local action (failed installation replaces stale files with rerun)
+        id: limier-install-fail
+        continue-on-error: true
+        uses: ./
+        with:
+          limier-binary: /nonexistent/limier-binary
+          upload-artifact: "false"
+          output-dir: out/limier-install-fail
+
+      - name: Assert failed installation surfaces rerun and wipes stale files
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${{ steps.limier-install-fail.outcome }}" = "failure"
+          test "${{ steps.limier-install-fail.outputs.status }}" = "rerun"
+          test "${{ steps.limier-install-fail.outputs.operator-recommendation }}" = "rerun"
+          test "${{ steps.limier-install-fail.outputs.policy-exit-code }}" = "2"
+          test "${{ steps.limier-install-fail.outputs.comment-path }}" = "out/limier-install-fail/comment.md"
+          test ! -e out/limier-install-fail/report.json
+          test ! -e out/limier-install-fail/evidence/stale.log
+          grep -Fq 'Status: `rerun`' out/limier-install-fail/comment.md
+          ! grep -Fq "good_to_go" out/limier-install-fail/comment.md
+
+      - name: Run local action (crashed plan step replaces stale files with rerun)
+        id: limier-plan-crash
+        continue-on-error: true
+        uses: ./
+        with:
+          limier-binary: ${{ steps.fake-limier.outputs.path }}
+          upload-artifact: "false"
+          output-dir: out/limier-plan-crash
+
+      - name: Assert crashed plan step surfaces rerun and wipes stale files
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${{ steps.limier-plan-crash.outcome }}" = "failure"
+          test "${{ steps.limier-plan-crash.outputs.status }}" = "rerun"
+          test "${{ steps.limier-plan-crash.outputs.operator-recommendation }}" = "rerun"
+          test "${{ steps.limier-plan-crash.outputs.policy-exit-code }}" = "2"
+          test "${{ steps.limier-plan-crash.outputs.comment-path }}" = "out/limier-plan-crash/comment.md"
+          test ! -e out/limier-plan-crash/report.json
+          test ! -e out/limier-plan-crash/evidence/stale.log
+          grep -Fq 'Status: `rerun`' out/limier-plan-crash/comment.md
+          ! grep -Fq "good_to_go" out/limier-plan-crash/comment.md
+
+      - name: Run local action (crashed run step replaces stale files with rerun)
+        id: limier-run-crash
+        continue-on-error: true
+        uses: ./
+        with:
+          limier-binary: ${{ steps.fake-limier.outputs.path }}
+          upload-artifact: "false"
+          output-dir: out/limier-run-crash
+
+      - name: Assert crashed run step surfaces rerun and wipes stale files
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${{ steps.limier-run-crash.outcome }}" = "failure"
+          test "${{ steps.limier-run-crash.outputs.status }}" = "rerun"
+          test "${{ steps.limier-run-crash.outputs.operator-recommendation }}" = "rerun"
+          test "${{ steps.limier-run-crash.outputs.policy-exit-code }}" = "2"
+          test "${{ steps.limier-run-crash.outputs.comment-path }}" = "out/limier-run-crash/comment.md"
+          test ! -e out/limier-run-crash/report.json
+          test ! -e out/limier-run-crash/evidence/stale.log
+          grep -Fq 'Status: `rerun`' out/limier-run-crash/comment.md
+          ! grep -Fq "good_to_go" out/limier-run-crash/comment.md
+
+      - name: Prepare symlinked output-dir refusal test
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/symlink-target" out
+          printf "good_to_go external target\n" > "$RUNNER_TEMP/symlink-target/comment.md"
+          rm -rf out/limier-symlink
+          ln -s "$RUNNER_TEMP/symlink-target" out/limier-symlink
+
+      - name: Run local action (symlinked output-dir fails closed without modifying target)
+        id: limier-symlink
+        continue-on-error: true
+        uses: ./
+        with:
+          limier-binary: ${{ steps.fake-limier.outputs.path }}
+          upload-artifact: "false"
+          output-dir: out/limier-symlink
+
+      - name: Assert symlinked output-dir failed closed without publishing
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${{ steps.limier-symlink.outcome }}" = "failure"
+          test "${{ steps.limier-symlink.outputs.status }}" = "rerun"
+          test "${{ steps.limier-symlink.outputs.operator-recommendation }}" = "rerun"
+          test "${{ steps.limier-symlink.outputs.policy-exit-code }}" = "2"
+          test -z "${{ steps.limier-symlink.outputs.comment-path }}"
+          grep -Fq "good_to_go external target" "$RUNNER_TEMP/symlink-target/comment.md"
 
   e2e-real-ebpf:
     runs-on: ubuntu-24.04
@@ -170,15 +439,88 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - name: E2E benign npm upgrade with real Limier and eBPF
+      - name: Prepare synthetic diff-first PR repositories
+        id: repos
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          make_pr_repo() {
+            local name="$1"
+            local file="$2"
+            local base_content="$3"
+            local head_content="$4"
+            local repo="$RUNNER_TEMP/pr-$name/repo"
+            mkdir -p "$repo"
+            git -C "$repo" init -q
+            git -C "$repo" config user.email limier@example.test
+            git -C "$repo" config user.name "Limier E2E"
+            printf "%s\n" "$base_content" > "$repo/$file"
+            git -C "$repo" add "$file"
+            git -C "$repo" commit -q -m base
+            local base_sha head_sha
+            base_sha="$(git -C "$repo" rev-parse HEAD)"
+            printf "%s\n" "$head_content" > "$repo/$file"
+            git -C "$repo" add "$file"
+            git -C "$repo" commit -q -m head
+            head_sha="$(git -C "$repo" rev-parse HEAD)"
+            echo "${name}-repo=$repo" >> "$GITHUB_OUTPUT"
+            echo "${name}-base=$base_sha" >> "$GITHUB_OUTPUT"
+            echo "${name}-head=$head_sha" >> "$GITHUB_OUTPUT"
+          }
+
+          make_pr_repo docs README.md 'hello' 'world'
+          make_pr_repo npmrc .npmrc 'registry=https://registry.npmjs.org/' 'registry=https://registry.example.test/'
+          make_pr_repo npm package.json '{"dependencies":{"left-pad":"1.0.0"}}' '{"dependencies":{"left-pad":"1.1.0"}}'
+          make_pr_repo pip requirements.txt 'six==1.16.0' 'six==1.17.0'
+
+      - name: E2E non-dependency PR exits not_applicable without telemetry
+        id: e2e-docs-skip
+        uses: ./
+        env:
+          LIMIER_CI_REPO: ${{ steps.repos.outputs.docs-repo }}
+          LIMIER_CI_BASE_REF: ${{ steps.repos.outputs.docs-base }}
+          LIMIER_CI_HEAD_REF: ${{ steps.repos.outputs.docs-head }}
+        with:
+          upload-artifact: "false"
+          output-dir: out/e2e-docs-skip
+
+      - name: Assert non-dependency PR result
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${{ steps.e2e-docs-skip.outputs.status }}" = "not_applicable"
+          test "${{ steps.e2e-docs-skip.outputs.operator-recommendation }}" = "good_to_go"
+          test "${{ steps.e2e-docs-skip.outputs.policy-exit-code }}" = "0"
+
+      - name: E2E registry config change exits needs_review in plan step
+        id: e2e-npmrc-review
+        uses: ./
+        env:
+          LIMIER_CI_REPO: ${{ steps.repos.outputs.npmrc-repo }}
+          LIMIER_CI_BASE_REF: ${{ steps.repos.outputs.npmrc-base }}
+          LIMIER_CI_HEAD_REF: ${{ steps.repos.outputs.npmrc-head }}
+        with:
+          upload-artifact: "false"
+          output-dir: out/e2e-npmrc-review
+
+      - name: Assert registry config needs_review result
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${{ steps.e2e-npmrc-review.outputs.status }}" = "needs_review"
+          test "${{ steps.e2e-npmrc-review.outputs.operator-recommendation }}" = "needs_review"
+          test "${{ steps.e2e-npmrc-review.outputs.policy-exit-code }}" = "0"
+          grep -Fq ".npmrc" out/e2e-npmrc-review/comment.md
+
+      - name: E2E benign npm upgrade via git diff with real Limier and eBPF
         id: e2e-npm-good
         uses: ./
+        env:
+          LIMIER_CI_REPO: ${{ steps.repos.outputs.npm-repo }}
+          LIMIER_CI_BASE_REF: ${{ steps.repos.outputs.npm-base }}
+          LIMIER_CI_HEAD_REF: ${{ steps.repos.outputs.npm-head }}
         with:
-          dependency-files-changed: "true"
-          ecosystem: npm
-          package: left-pad
-          current: 1.0.0
-          candidate: 1.1.0
           upload-artifact: "false"
           output-dir: out/e2e-npm-good
 
@@ -214,15 +556,14 @@ jobs:
           grep -Fq "good_to_go" out/e2e-npm-good/comment.md
           grep -Fq "active" out/e2e-npm-good/comment.md
 
-      - name: E2E benign pip upgrade with real Limier and eBPF
+      - name: E2E benign pip upgrade via git diff with real Limier and eBPF
         id: e2e-pip-good
         uses: ./
+        env:
+          LIMIER_CI_REPO: ${{ steps.repos.outputs.pip-repo }}
+          LIMIER_CI_BASE_REF: ${{ steps.repos.outputs.pip-base }}
+          LIMIER_CI_HEAD_REF: ${{ steps.repos.outputs.pip-head }}
         with:
-          dependency-files-changed: "true"
-          ecosystem: pip
-          package: six
-          current: 1.16.0
-          candidate: 1.17.0
           upload-artifact: "false"
           output-dir: out/e2e-pip-good
 
@@ -296,16 +637,15 @@ jobs:
               command: node index.js
           EOF
 
-      - name: E2E suspicious upgrade blocks with real Limier and eBPF
+      - name: E2E suspicious upgrade blocks via git diff with real Limier and eBPF
         id: e2e-npm-block
         continue-on-error: true
         uses: ./
+        env:
+          LIMIER_CI_REPO: ${{ steps.repos.outputs.npm-repo }}
+          LIMIER_CI_BASE_REF: ${{ steps.repos.outputs.npm-base }}
+          LIMIER_CI_HEAD_REF: ${{ steps.repos.outputs.npm-head }}
         with:
-          dependency-files-changed: "true"
-          ecosystem: npm
-          package: left-pad
-          current: 1.0.0
-          candidate: 1.1.0
           fixture: ${{ runner.temp }}/e2e-block/fixture
           scenario: ${{ runner.temp }}/e2e-block/scenario.yml
           upload-artifact: "false"
@@ -383,16 +723,15 @@ jobs:
               command: node index.js
           EOF
 
-      - name: E2E in-process credential read and socket connect blocks without shelling out
+      - name: E2E in-process credential read and socket connect blocks via git diff
         id: e2e-npm-inproc
         continue-on-error: true
         uses: ./
+        env:
+          LIMIER_CI_REPO: ${{ steps.repos.outputs.npm-repo }}
+          LIMIER_CI_BASE_REF: ${{ steps.repos.outputs.npm-base }}
+          LIMIER_CI_HEAD_REF: ${{ steps.repos.outputs.npm-head }}
         with:
-          dependency-files-changed: "true"
-          ecosystem: npm
-          package: left-pad
-          current: 1.0.0
-          candidate: 1.1.0
           fixture: ${{ runner.temp }}/e2e-inproc/fixture
           scenario: ${{ runner.temp }}/e2e-inproc/scenario.yml
           upload-artifact: "false"
@@ -427,7 +766,7 @@ jobs:
         if: failure()
         shell: bash
         run: |
-          for dir in out/e2e-npm-good out/e2e-pip-good out/e2e-npm-block out/e2e-npm-inproc; do
+          for dir in out/e2e-docs-skip out/e2e-npmrc-review out/e2e-npm-good out/e2e-pip-good out/e2e-npm-block out/e2e-npm-inproc; do
             if [ -d "$dir" ]; then
               echo "=== $dir ==="
               for f in status.json summary.md build-summary.md report.json; do

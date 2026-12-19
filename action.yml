@@ -1,11 +1,11 @@
 name: Limier Dependency Review
-description: Run Limier in GitHub Actions with Dependabot metadata, CI summaries, and artifacts.
+description: Run diff-first Limier dependency review in GitHub Actions with kernel eBPF telemetry, CI summaries, and artifacts.
 
 inputs:
   limier-version:
-    description: Limier release tag to install, or "latest". The default is pinned, and its archive checksums ship with this action.
+    description: Limier release tag to install (v0.5.0 or later), or "latest". The default is pinned, and its archive checksums ship with this action.
     required: false
-    default: v0.4.1
+    default: v0.5.0
   limier-binary:
     description: Optional local Limier binary path, mainly for action development.
     required: false
@@ -38,28 +38,24 @@ inputs:
     description: Name for the uploaded Limier artifact.
     required: false
     default: limier-report
-  dependency-files-changed:
-    description: Dependency file change signal, one of auto, true, false, or unknown.
+  max-updates:
+    description: Maximum number of dependency upgrades to evaluate in a grouped PR (defaults to Limier's built-in cap of 10).
     required: false
-    default: auto
-  dependency-file-regex:
-    description: Extended regular expression for dependency-relevant files when dependency-files-changed is auto.
-    required: false
-    default: '(^|/)(package(-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|\.npmrc|\.yarnrc(\.yml)?|[Rr][Ee][Qq][Uu][Ii][Rr][Ee][Mm][Ee][Nn][Tt][Ss][^/]*\.[Tt][Xx][Tt]|[^/]+-[Rr][Ee][Qq][Uu][Ii][Rr][Ee][Mm][Ee][Nn][Tt][Ss]\.[Tt][Xx][Tt]|pyproject\.toml|poetry\.lock|uv\.lock|Pipfile(\.lock)?|pip\.(conf|ini)|Cargo\.(toml|lock)|go\.(mod|sum)|Gemfile(\.lock)?|composer\.(json|lock)|pom\.xml|build\.gradle(\.kts)?|gradle\.lockfile|Package\.(swift|resolved)|Podfile(\.lock)?|pubspec\.(yaml|lock)|mix\.(exs|lock)|bun\.lockb?|flake\.lock)$|(^|/)requirements/[^/]*\.[Tt][Xx][Tt]$|(^|/)\.cargo/config(\.toml)?$|^\.limier(/|$)|^\.github/workflows/(limier|dependency-review).*\.ya?ml$'
+    default: ""
   ecosystem:
-    description: Optional dependency ecosystem override.
+    description: Explicit dependency ecosystem override for manual non-PR runs (rejected on pull request events).
     required: false
     default: ""
   package:
-    description: Optional dependency package override.
+    description: Explicit dependency package override for manual non-PR runs (rejected on pull request events).
     required: false
     default: ""
   current:
-    description: Optional baseline dependency version override.
+    description: Explicit baseline dependency version override for manual non-PR runs (rejected on pull request events).
     required: false
     default: ""
   candidate:
-    description: Optional candidate dependency version override.
+    description: Explicit candidate dependency version override for manual non-PR runs (rejected on pull request events).
     required: false
     default: ""
   fixture:
@@ -77,51 +73,33 @@ inputs:
 
 outputs:
   status:
-    description: Limier CI status, for example ran, not_applicable, or needs_review.
-    value: ${{ steps.run.outputs.status }}
+    description: Limier CI status, for example ran, not_applicable, needs_review, or rerun.
+    value: ${{ steps.plan.outputs.needs-run == 'true' && (steps.run.outputs.status || 'rerun') || (steps.plan.outputs.status || 'rerun') }}
   operator-recommendation:
     description: Limier operator recommendation.
-    value: ${{ steps.run.outputs.operator-recommendation }}
+    value: ${{ steps.plan.outputs.needs-run == 'true' && (steps.run.outputs.operator-recommendation || 'rerun') || (steps.plan.outputs.operator-recommendation || 'rerun') }}
   report-path:
-    description: Path to report.json when Limier ran.
-    value: ${{ steps.run.outputs.report-path }}
+    description: Path to report.json when Limier evaluated a single upgrade (empty for grouped/multi-upgrade runs; see status.json).
+    value: ${{ steps.plan.outputs.needs-run == 'true' && steps.run.outputs.report-path || '' }}
   build-summary-path:
     description: Path to the rendered GitHub build summary.
-    value: ${{ steps.run.outputs.build-summary-path }}
+    value: ${{ steps.plan.outputs.needs-run == 'true' && (steps.run.outputs.build-summary-path || steps.fallback.outputs.build-summary-path) || (steps.plan.outputs.build-summary-path || steps.fallback.outputs.build-summary-path) }}
   summary-path:
     description: Path to the human-readable Limier summary.
-    value: ${{ steps.run.outputs.summary-path }}
+    value: ${{ steps.plan.outputs.needs-run == 'true' && (steps.run.outputs.summary-path || steps.fallback.outputs.summary-path) || (steps.plan.outputs.summary-path || steps.fallback.outputs.summary-path) }}
   comment-path:
     description: Path to the rendered GitHub PR comment body.
-    value: ${{ steps.run.outputs.comment-path }}
+    value: ${{ steps.plan.outputs.needs-run == 'true' && (steps.run.outputs.comment-path || steps.fallback.outputs.comment-path) || (steps.plan.outputs.comment-path || steps.fallback.outputs.comment-path) }}
   status-path:
     description: Path to status.json.
-    value: ${{ steps.run.outputs.status-path }}
+    value: ${{ steps.plan.outputs.needs-run == 'true' && (steps.run.outputs.status-path || steps.fallback.outputs.status-path) || (steps.plan.outputs.status-path || steps.fallback.outputs.status-path) }}
   policy-exit-code:
     description: Exit code after applying the fail-on policy.
-    value: ${{ steps.run.outputs.policy-exit-code }}
+    value: ${{ steps.plan.outputs.needs-run == 'true' && (steps.run.outputs.policy-exit-code || '2') || (steps.plan.outputs.policy-exit-code || '2') }}
 
 runs:
   using: composite
   steps:
-    - name: Detect dependency-relevant files
-      id: dependency-files
-      shell: bash
-      run: "$GITHUB_ACTION_PATH/scripts/detect-dependency-files.sh"
-      env:
-        DEPENDENCY_FILES_CHANGED: ${{ inputs.dependency-files-changed }}
-        DEPENDENCY_FILE_REGEX: ${{ inputs.dependency-file-regex }}
-        GITHUB_EVENT_NAME: ${{ github.event_name }}
-        PULL_REQUEST_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-
-    - name: Fetch Dependabot metadata
-      id: metadata
-      if: ${{ github.event.pull_request.user.login == 'dependabot[bot]' }}
-      continue-on-error: true
-      uses: dependabot/fetch-metadata@v2
-      with:
-        github-token: ${{ github.token }}
-
     - name: Install Limier
       shell: bash
       run: "$GITHUB_ACTION_PATH/scripts/install-limier.sh"
@@ -132,17 +110,30 @@ runs:
         LIMIER_REQUIRE_CHECKSUM: ${{ inputs.require-checksum }}
         GITHUB_TOKEN: ${{ github.token }}
 
+    - name: Plan Limier review
+      id: plan
+      shell: bash
+      run: "$GITHUB_ACTION_PATH/scripts/plan-limier.sh"
+      env:
+        OUTPUT_DIR: ${{ inputs.output-dir }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        TELEMETRY_MODE: ${{ inputs.telemetry-mode }}
+        GITHUB_EVENT_NAME: ${{ github.event_name }}
+        PULL_REQUEST_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        PULL_REQUEST_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        PULL_REQUEST_NUMBER: ${{ github.event.pull_request.number }}
+        LIMIER_CI_ECOSYSTEM: ${{ inputs.ecosystem }}
+        LIMIER_CI_PACKAGE: ${{ inputs.package }}
+        LIMIER_CI_CURRENT: ${{ inputs.current }}
+        LIMIER_CI_CANDIDATE: ${{ inputs.candidate }}
+        FIXTURE: ${{ inputs.fixture }}
+        SCENARIO: ${{ inputs.scenario }}
+        RULES: ${{ inputs.rules }}
+        MAX_UPDATES: ${{ inputs.max-updates }}
+
     - name: Set up Limier telemetry
       id: telemetry
-      if: >-
-        ${{
-          steps.dependency-files.outputs.changed != 'false' ||
-          github.event.pull_request.user.login == 'dependabot[bot]' ||
-          inputs.ecosystem != '' ||
-          inputs.package != '' ||
-          inputs.current != '' ||
-          inputs.candidate != ''
-        }}
+      if: ${{ steps.plan.outputs.needs-run == 'true' }}
       shell: bash
       run: "$GITHUB_ACTION_PATH/scripts/setup-telemetry.sh"
       env:
@@ -150,6 +141,7 @@ runs:
 
     - name: Run Limier
       id: run
+      if: ${{ steps.plan.outputs.needs-run == 'true' }}
       shell: bash
       run: "$GITHUB_ACTION_PATH/scripts/run-limier.sh"
       env:
@@ -157,33 +149,39 @@ runs:
         FAIL_ON: ${{ inputs.fail-on }}
         TELEMETRY_MODE: ${{ inputs.telemetry-mode }}
         TELEMETRY_RUN_AS_ROOT: ${{ steps.telemetry.outputs.run-as-root }}
+        RESOLVED_BASE_SHA: ${{ steps.plan.outputs.resolved-base-sha }}
+        RESOLVED_HEAD_SHA: ${{ steps.plan.outputs.resolved-head-sha }}
         LIMIER_CI_ECOSYSTEM: ${{ inputs.ecosystem }}
         LIMIER_CI_PACKAGE: ${{ inputs.package }}
         LIMIER_CI_CURRENT: ${{ inputs.current }}
         LIMIER_CI_CANDIDATE: ${{ inputs.candidate }}
-        LIMIER_CI_DEPENDENCY_FILES_CHANGED: ${{ steps.dependency-files.outputs.changed }}
         FIXTURE: ${{ inputs.fixture }}
         SCENARIO: ${{ inputs.scenario }}
         RULES: ${{ inputs.rules }}
-        DEPENDABOT_PACKAGE_ECOSYSTEM: ${{ steps.metadata.outputs.package-ecosystem }}
-        DEPENDABOT_DEPENDENCY_NAMES: ${{ steps.metadata.outputs.dependency-names }}
-        DEPENDABOT_PREVIOUS_VERSION: ${{ steps.metadata.outputs.previous-version }}
-        DEPENDABOT_NEW_VERSION: ${{ steps.metadata.outputs.new-version }}
-        DEPENDABOT_METADATA_OUTCOME: ${{ steps.metadata.outcome }}
+        MAX_UPDATES: ${{ inputs.max-updates }}
+
+    - name: Write fallback rerun outputs
+      id: fallback
+      if: ${{ failure() && steps.plan.outputs.status == '' && steps.run.outputs.status == '' }}
+      shell: bash
+      run: "$GITHUB_ACTION_PATH/scripts/write-fallback-rerun.sh"
+      env:
+        OUTPUT_DIR: ${{ inputs.output-dir }}
+        PULL_REQUEST_NUMBER: ${{ github.event.pull_request.number }}
 
     - name: Publish Limier summary
-      if: always()
+      if: ${{ always() && (steps.plan.outputs.status != '' || steps.run.outputs.status != '' || steps.fallback.outputs.wrote == 'true') }}
       shell: bash
       env:
         LIMIER_OUTPUT_DIR: ${{ inputs.output-dir }}
       run: |
         summary_path="${LIMIER_OUTPUT_DIR}/build-summary.md"
-        if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -f "$summary_path" ]; then
+        if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -f "$summary_path" ] && [ ! -L "$summary_path" ]; then
           cat "$summary_path" >> "$GITHUB_STEP_SUMMARY"
         fi
 
     - name: Upload Limier artifact
-      if: always() && inputs.upload-artifact == 'true'
+      if: ${{ always() && inputs.upload-artifact == 'true' && (steps.plan.outputs.status != '' || steps.run.outputs.status != '' || steps.fallback.outputs.wrote == 'true') }}
       uses: actions/upload-artifact@v4
       with:
         name: ${{ inputs.artifact-name }}
