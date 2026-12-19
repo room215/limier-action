@@ -83,16 +83,16 @@ outputs:
     value: ${{ steps.plan.outputs.needs-run == 'true' && steps.run.outputs.report-path || '' }}
   build-summary-path:
     description: Path to the rendered GitHub build summary.
-    value: ${{ steps.plan.outputs.needs-run == 'true' && steps.run.outputs.build-summary-path || steps.plan.outputs.build-summary-path }}
+    value: ${{ steps.plan.outputs.needs-run == 'true' && (steps.run.outputs.build-summary-path || steps.fallback.outputs.build-summary-path) || (steps.plan.outputs.build-summary-path || steps.fallback.outputs.build-summary-path) }}
   summary-path:
     description: Path to the human-readable Limier summary.
-    value: ${{ steps.plan.outputs.needs-run == 'true' && steps.run.outputs.summary-path || steps.plan.outputs.summary-path }}
+    value: ${{ steps.plan.outputs.needs-run == 'true' && (steps.run.outputs.summary-path || steps.fallback.outputs.summary-path) || (steps.plan.outputs.summary-path || steps.fallback.outputs.summary-path) }}
   comment-path:
     description: Path to the rendered GitHub PR comment body.
-    value: ${{ steps.plan.outputs.needs-run == 'true' && steps.run.outputs.comment-path || steps.plan.outputs.comment-path }}
+    value: ${{ steps.plan.outputs.needs-run == 'true' && (steps.run.outputs.comment-path || steps.fallback.outputs.comment-path) || (steps.plan.outputs.comment-path || steps.fallback.outputs.comment-path) }}
   status-path:
     description: Path to status.json.
-    value: ${{ steps.plan.outputs.needs-run == 'true' && steps.run.outputs.status-path || steps.plan.outputs.status-path }}
+    value: ${{ steps.plan.outputs.needs-run == 'true' && (steps.run.outputs.status-path || steps.fallback.outputs.status-path) || (steps.plan.outputs.status-path || steps.fallback.outputs.status-path) }}
   policy-exit-code:
     description: Exit code after applying the fail-on policy.
     value: ${{ steps.plan.outputs.needs-run == 'true' && (steps.run.outputs.policy-exit-code || '2') || (steps.plan.outputs.policy-exit-code || '2') }}
@@ -160,19 +160,28 @@ runs:
         RULES: ${{ inputs.rules }}
         MAX_UPDATES: ${{ inputs.max-updates }}
 
+    - name: Write fallback rerun outputs
+      id: fallback
+      if: ${{ failure() && steps.plan.outputs.status == '' && steps.run.outputs.status == '' }}
+      shell: bash
+      run: "$GITHUB_ACTION_PATH/scripts/write-fallback-rerun.sh"
+      env:
+        OUTPUT_DIR: ${{ inputs.output-dir }}
+        PULL_REQUEST_NUMBER: ${{ github.event.pull_request.number }}
+
     - name: Publish Limier summary
-      if: always()
+      if: ${{ always() && (steps.plan.outputs.status != '' || steps.run.outputs.status != '' || steps.fallback.outputs.wrote == 'true') }}
       shell: bash
       env:
         LIMIER_OUTPUT_DIR: ${{ inputs.output-dir }}
       run: |
         summary_path="${LIMIER_OUTPUT_DIR}/build-summary.md"
-        if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -f "$summary_path" ]; then
+        if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -f "$summary_path" ] && [ ! -L "$summary_path" ]; then
           cat "$summary_path" >> "$GITHUB_STEP_SUMMARY"
         fi
 
     - name: Upload Limier artifact
-      if: always() && inputs.upload-artifact == 'true'
+      if: ${{ always() && inputs.upload-artifact == 'true' && (steps.plan.outputs.status != '' || steps.run.outputs.status != '' || steps.fallback.outputs.wrote == 'true') }}
       uses: actions/upload-artifact@v4
       with:
         name: ${{ inputs.artifact-name }}

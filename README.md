@@ -25,7 +25,6 @@ on:
 
 permissions:
   contents: read
-  pull-requests: read
 
 jobs:
   dependency-review:
@@ -34,12 +33,14 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
 
       - name: Run Limier dependency review
         uses: room215/limier-action@v2
 ```
 
-Pin the action reference to the major version you trust, or to a specific commit SHA for maximum reproducibility. `limier-action@v2` requires Limier `v0.5.0` or later (`--plan-only` diff-first contract) and installs a pinned Limier release by default (`v0.5.0`).
+Pin the action reference to the major version you trust, or to a specific commit SHA for maximum reproducibility. `limier-action@v2` requires Limier `v0.5.0` or later (`--plan-only` diff-first contract) and installs a pinned Limier release by default (`v0.5.0`), so a new Limier release does not change your verdicts until you update the action or set `limier-version`.
 
 `timeout-minutes` stops a package that hangs from holding the runner for hours.
 
@@ -68,28 +69,37 @@ Read Limier's [detection limits](https://github.com/room215/limier/blob/main/doc
 
 For the default pinned version, the installer verifies the archive against the checksums that ship with this action in `checksums/`. A checksum file in the action repository proves where the binary came from, not only that the download is complete. For other versions, the installer uses the release's `SHA256SUMS` manifest.
 
+Use `limier-sha256` when you want to pin an explicit archive digest (for example, the SHA-256 of `limier_v0.5.0_linux_amd64.tar.gz`):
+
+```yaml
+- uses: room215/limier-action@v2
+  with:
+    limier-version: "v0.5.0"
+    limier-sha256: "<sha256-of-release-archive>"
+```
+
 `require-checksum` defaults to `"true"`, so installation fails unless the archive is verified either by `limier-sha256`, `checksums/<version>.SHA256SUMS`, or a checksum manifest attached to the Limier release. Set `require-checksum: "false"` only if you intentionally use a custom release without checksum manifests.
 
 ## Inputs
 
 - `limier-version`: Limier release tag (`v0.5.0` or later), or `latest`. Default: `v0.5.0`.
 - `limier-binary`: optional local Limier binary path, mainly for action development.
-- `limier-sha256`: optional expected SHA-256 checksum for the downloaded Limier release archive.
+- `limier-sha256`: optional expected SHA-256 checksum for the downloaded Limier release archive. For the default version, the checksums in `checksums/` are used.
 - `require-checksum`: fail installation unless the downloaded archive can be checksum-verified. Default: `true`.
 - `telemetry-mode`: kernel telemetry policy, either `required` or `off`. Default: `required`.
 - `fail-on`: recommendations that fail the check. Default: `block,rerun`.
 - `output-dir`: output directory. Default: `out/limier`.
 - `upload-artifact`: upload the output directory. Default: `true`.
 - `artifact-name`: artifact name. Default: `limier-report`.
-- `max-updates`: optional cap on the number of dependency upgrades evaluated in a grouped PR (defaults to Limier's built-in cap of `10`).
+- `max-updates`: optional positive integer cap on the number of dependency upgrades evaluated in a grouped PR (defaults to Limier's built-in cap of `10`). When a PR contains more upgrades than `max-updates`, Limier evaluates the first `max-updates` upgrades and records a `needs_review` issue for the overflow (which passes under the default `fail-on: block,rerun` unless `needs_review` is included in `fail-on`).
 - `ecosystem`, `package`, `current`, `candidate`: explicit single-package overrides for manual non-PR runs (rejected on pull request events so overrides cannot bypass PR diff inspection).
 - `fixture`, `scenario`, `rules`: optional path or preset overrides for project-specific Limier runs.
 
 ## Outputs
 
-- `status`: Limier CI status (`ran`, `not_applicable`, `needs_review`, or `rerun`; defaults to `rerun` if a step crashes before writing outputs).
-- `operator-recommendation`: Limier operator recommendation (defaults to `rerun` on step crash).
-- `policy-exit-code`: exit code after applying the `fail-on` policy (defaults to `2` on step crash).
+- `status`: Limier CI status (`ran`, `not_applicable`, `needs_review`, or `rerun`; defaults to `rerun` if a step fails before writing outputs).
+- `operator-recommendation`: Limier operator recommendation (defaults to `rerun` on step failure).
+- `policy-exit-code`: exit code after applying the `fail-on` policy (defaults to `2` on step failure).
 - `report-path`: path to `report.json` when Limier evaluated a single upgrade (empty for grouped/multi-upgrade runs; per-upgrade reports are listed in `status.json`).
 - `build-summary-path`: path to `build-summary.md`.
 - `summary-path`: path to `summary.md`.
@@ -105,7 +115,7 @@ There is no separate file-regex or `dependabot/fetch-metadata` step. Limier itse
 - **Comparable registry upgrades:** sets up kernel telemetry and runs Limier against the exact resolved `base`/`head` commits.
 - **Non-PR triggers (`push`, `merge_group`, `workflow_dispatch` without overrides):** exits `not_applicable` immediately.
 
-A shallow checkout works for standard PRs because `scripts/plan-limier.sh` fetches missing base and head commits on demand. Use `fetch-depth: 0` if you want `git merge-base` to ignore unrelated commits on a moved-ahead base branch.
+Use `fetch-depth: 0` on `actions/checkout` so `git merge-base` can find the common ancestor and ignore unrelated dependency commits when the base branch moves ahead. Shallow checkouts still work best-effort because `scripts/plan-limier.sh` fetches missing base and head commits on demand (against `LIMIER_CI_REPO` or the current directory), though private repositories with `persist-credentials: false` cannot fetch missing commits on demand and will fail closed with `rerun`.
 
 Avoid trigger-level `paths` filters on required workflows. GitHub leaves required checks pending when the whole workflow is skipped by path filtering; prefer a required workflow named after the policy and let this action publish `not_applicable` when the pull request is unrelated.
 
@@ -113,6 +123,7 @@ Avoid trigger-level `paths` filters on required workflows. GitHub leaves require
 
 - Removed `dependabot/fetch-metadata`, `dependency-files-changed`, and `dependency-file-regex`: `limier ci github` now inspects the PR git diff directly for all PRs.
 - Explicit `ecosystem`/`package`/`current`/`candidate` overrides are rejected on pull request events (use them only on manual non-PR workflows).
+- Removed the need for `pull-requests: read` permission on the review workflow.
 - Requires Limier `v0.5.0` or later.
 
 ## Project-Specific Reviews
@@ -127,6 +138,37 @@ The default Limier CI presets support generic `npm`, `pip`, and `cargo` dependen
     scenario: .limier/scenario.yml
     rules: .limier/rules.yml
 ```
+
+Kernel telemetry is required by default. On GitHub-hosted Ubuntu runners, the Action verifies Docker and cgroup v2, installs `bpftrace` when needed, and runs Limier with the privileges required for capture. It never falls back to reduced coverage automatically.
+
+Use output-only mode only as an explicit opt-out:
+
+```yaml
+- uses: room215/limier-action@v2
+  with:
+    telemetry-mode: off
+```
+
+Output-only mode always requires human review (`needs_review`), even when no behavioral difference is observed.
+
+Self-hosted runners must provide Linux, cgroup v2, Docker access, `bpftrace`, and sufficient capture privileges. Limier needs Docker daemon access and required telemetry may use non-interactive `sudo`, so treat the review as runner-level code execution and use an isolated runner.
+
+## Artifacts
+
+The action uploads `out/limier` as the `limier-report` artifact by default. That directory can contain:
+
+- `build-summary.md`
+- `comment.md`
+- `status.json`
+- `summary.md`
+- `report.json` when Limier evaluated a single upgrade
+- `updates/` when Limier evaluated a grouped PR with multiple upgrades
+- `evidence/` when Limier ran
+- `pr.txt` when the pull request number is available
+
+If installation, planning, telemetry setup, or execution fails before Limier writes its own report, the action clears any stale files in `output-dir` and writes fresh fail-closed `rerun` outputs (including `pr.txt` when available) before publishing the summary and artifact.
+
+Set `upload-artifact: "false"` to skip the upload, or `artifact-name` to change the artifact name.
 
 ## PR Comments
 
@@ -161,9 +203,19 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 ```
 
+The comment workflow only downloads the artifact and writes the comment; it does not execute pull request code. The comment action reads `pr.txt` and checks that it matches the triggering `workflow_run` payload before updating the comment.
+
 ## Development
 
-To update the pinned default Limier release checksums after tagging a new Limier release:
+Use the local binary override when testing action changes before publishing a Limier release:
+
+```yaml
+- uses: room215/limier-action@v2
+  with:
+    limier-binary: ./dist/limier
+```
+
+To change the default Limier version, update the `limier-version` default in `action.yml` and add the release's checksums as `checksums/<version>.SHA256SUMS`:
 
 ```sh
 gh release download <version> -R room215/limier -p SHA256SUMS -O checksums/<version>.SHA256SUMS
@@ -172,6 +224,6 @@ gh release download <version> -R room215/limier -p SHA256SUMS -O checksums/<vers
 Run the repository checks locally with:
 
 ```sh
-bash -n scripts/*.sh
+for f in scripts/*.sh; do bash -n "$f"; done
 tests/run.sh
 ```
