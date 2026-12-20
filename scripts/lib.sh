@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
 # Shared validation and cleanup helpers for limier-action scripts.
 
+is_positive_int() {
+  local value="$1"
+  [[ "$value" != *$'\n'* && "$value" != *$'\r'* && "$value" =~ ^[1-9][0-9]*$ ]]
+}
+
 validate_positive_int() {
   local value="$1"
   local label="$2"
-  if ! printf "%s\n" "$value" | grep -Eq '^[1-9][0-9]*$'; then
+  if ! is_positive_int "$value"; then
     echo "Unsupported ${label} value: ${value}; expected a positive integer" >&2
     exit 1
   fi
@@ -12,7 +17,7 @@ validate_positive_int() {
 
 validate_git_sha() {
   local value="$1"
-  printf "%s\n" "$value" | grep -Eq '^[0-9a-fA-F]{40,64}$'
+  [[ "$value" != *$'\n'* && "$value" != *$'\r'* && "$value" =~ ^[0-9a-fA-F]{40,64}$ ]]
 }
 
 json_escape() {
@@ -38,6 +43,10 @@ ensure_safe_output_dir() {
   case "$dir" in
     *$'\n'* | *$'\r'*)
       echo "Refusing output directory path containing newline characters" >&2
+      exit 1
+      ;;
+    -*)
+      echo "Refusing output directory starting with '-': $dir" >&2
       exit 1
       ;;
   esac
@@ -115,8 +124,8 @@ ensure_safe_output_dir() {
 
 clean_output_dir_artifacts() {
   local dir="$1"
-  rm -rf "$dir/updates" "$dir/evidence"
-  rm -f \
+  rm -rf -- "$dir/updates" "$dir/evidence"
+  rm -f -- \
     "$dir/report.json" \
     "$dir/summary.md" \
     "$dir/build-summary.md" \

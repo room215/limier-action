@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@v6
       - name: Check shell scripts
         run: |
-          for f in scripts/*.sh; do
+          for f in scripts/*.sh tests/run.sh; do
             bash -n "$f"
           done
       - name: Run script tests

@@ -82,7 +82,7 @@ if [ -z "$explicit_base_ref" ] &&
       exit 1
     fi
     if ! git -C "$repo_dir" cat-file -e "${head_sha}^{commit}" 2>/dev/null; then
-      if [ -n "$pr_number" ] && printf "%s\n" "$pr_number" | grep -Eq '^[1-9][0-9]*$'; then
+      if [ -n "$pr_number" ] && is_positive_int "$pr_number"; then
         git -C "$repo_dir" fetch --no-tags ${depth_args[@]+"${depth_args[@]}"} origin "refs/pull/${pr_number}/head" || true
       fi
       # Recheck after fetching refs/pull/<N>/head: if the PR advanced after event creation,

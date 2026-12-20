@@ -63,7 +63,7 @@ if [ "$run_as_root" = false ]; then
 fi
 
 limier_path="$(command -v limier)"
-mkdir -p "$output_dir"
+mkdir -p -- "$output_dir"
 if [ -n "${GITHUB_OUTPUT:-}" ] && [ ! -e "$GITHUB_OUTPUT" ]; then
   : >> "$GITHUB_OUTPUT"
 fi
@@ -102,9 +102,9 @@ sudo -n env ${root_env[@]+"${root_env[@]}"} "$limier_path" "${args[@]}" || run_s
 # (no-dereference) so ownership restoration cannot escape the output directory.
 if [ -d "$output_dir" ]; then
   if (ensure_safe_output_dir "$output_dir") >/dev/null 2>&1; then
-    sudo -n chown -hR "$(id -u):$(id -g)" "$output_dir" || true
+    sudo -n chown -hR -- "$(id -u):$(id -g)" "$output_dir" || true
   else
-    echo "::warning::Skipping ownership restoration for unsafe output directory: ${output_dir}" >&2
+    echo "::warning::Skipping ownership restoration for unsafe output directory: ${output_dir}"
   fi
 fi
 

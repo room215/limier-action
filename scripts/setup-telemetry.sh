@@ -40,7 +40,18 @@ run_privileged() {
   fi
 }
 
-if ! run_privileged docker info >/dev/null 2>&1; then
+docker_env=()
+for name in DOCKER_HOST DOCKER_CONFIG; do
+  if [ -n "${!name+x}" ]; then
+    docker_env+=("$name=${!name}")
+  fi
+done
+
+if [ "$run_as_root" = true ] && [ "${#docker_env[@]}" -gt 0 ]; then
+  if ! sudo -n env "${docker_env[@]}" docker info >/dev/null 2>&1; then
+    die "Required telemetry needs access to the Docker daemon"
+  fi
+elif ! run_privileged docker info >/dev/null 2>&1; then
   die "Required telemetry needs access to the Docker daemon"
 fi
 
@@ -48,12 +59,12 @@ if ! command -v bpftrace >/dev/null 2>&1; then
   if [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then
     die "Required telemetry needs bpftrace installed on this runner"
   fi
-  if [ "$run_as_root" != true ] || ! command -v apt-get >/dev/null 2>&1; then
+  if { [ "$run_as_root" != true ] && [ "${EUID:-$(id -u)}" -ne 0 ]; } || ! command -v apt-get >/dev/null 2>&1; then
     die "Unable to install bpftrace on this GitHub-hosted runner"
   fi
 
-  sudo -n apt-get update
-  sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends bpftrace
+  run_privileged apt-get update
+  run_privileged env DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends bpftrace
 fi
 
 if ! run_privileged bpftrace --info >/dev/null; then
