@@ -912,10 +912,12 @@ case "$url" in
     exit 22
     ;;
   https://api.github.com/repos/room215/limier/releases/latest)
-    # Emit a large (>256KB) JSON response so piping into `head -n 1` would trigger SIGPIPE.
-    printf '{"tag_name": "v1.2.4", "body": "'
+    # Emit a large (>256KB) multi-line JSON response with two tag_name fields so
+    # `curl | sed | head -n 1` closes the pipe early and fails with SIGPIPE under pipefail.
+    printf '{\n  "tag_name": "v1.2.4",\n  "name": "v1.2.4",\n  "body": "first",\n'
+    printf '  "nested": {"tag_name": "v9.9.9"},\n  "padding": "'
     head -c 300000 /dev/zero | tr '\0' 'a'
-    printf '"}\n'
+    printf '"\n}\n'
     ;;
   https://github.com/room215/limier/releases/download/v1.2.4/SHA256SUMS)
     cp "${FAKE_CHECKSUMS:?}" "$out"
@@ -941,6 +943,96 @@ EOF
   assert_file_contains "$tmp/stdout" "limier test-api-fallback"
 }
 
+test_setup_telemetry_required_forwards_docker_env_and_handles_root() {
+  if [ "$(uname -s)" != Linux ] || [ ! -f /sys/fs/cgroup/cgroup.controllers ]; then
+    return 0
+  fi
+
+  local tmp bin out docker_host_log docker_config_log apt_log
+  tmp="$(mktemp -d "$TEST_TMP_ROOT/telemetry-req.XXXXXX")"
+  bin="$tmp/bin"
+  out="$tmp/github_output"
+  docker_host_log="$tmp/docker_host"
+  docker_config_log="$tmp/docker_config"
+  apt_log="$tmp/apt_log"
+  mkdir -p "$bin"
+
+  cat >"$bin/docker" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "\${1:-}" = info ]; then
+  printf "%s\n" "\${DOCKER_HOST:-}" >"$docker_host_log"
+  printf "%s\n" "\${DOCKER_CONFIG:-}" >"$docker_config_log"
+  exit 0
+fi
+exit 64
+EOF
+  chmod +x "$bin/docker"
+
+  cat >"$bin/bpftrace" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+[ "${1:-}" = "--info" ] && exit 0
+exit 64
+EOF
+  chmod +x "$bin/bpftrace"
+
+  cat >"$bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+[ "${1:-}" = -n ] || exit 64
+shift
+if [ "${1:-}" = true ]; then
+  exit 0
+fi
+exec env -i PATH="$PATH" "$@"
+EOF
+  chmod +x "$bin/sudo"
+
+  if [ "${EUID:-$(id -u)}" -ne 0 ]; then
+    # Non-root with sudo forwards DOCKER_HOST and DOCKER_CONFIG.
+    PATH="$bin:$PATH" \
+      GITHUB_OUTPUT="$out" \
+      TELEMETRY_MODE=required \
+      DOCKER_HOST="unix:///custom/docker.sock" \
+      DOCKER_CONFIG="/tmp/custom-docker-cfg" \
+      bash "$ROOT/scripts/setup-telemetry.sh"
+
+    assert_eq "run-as-root=true" "$(cat "$out")" "required telemetry sudo run-as-root"
+    assert_eq "unix:///custom/docker.sock" "$(cat "$docker_host_log")" "setup-telemetry forwarded DOCKER_HOST"
+    assert_eq "/tmp/custom-docker-cfg" "$(cat "$docker_config_log")" "setup-telemetry forwarded DOCKER_CONFIG"
+  else
+    # Root runner (EUID=0) on github-hosted can install missing bpftrace via apt-get without sudo.
+    rm -f "$bin/bpftrace" "$out"
+    cat >"$bin/apt-get" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+printf "%s\n" "\$*" >>"$apt_log"
+if [ "\${1:-}" = install ]; then
+  cat >"$bin/bpftrace" <<'BPF'
+#!/usr/bin/env bash
+[ "\${1:-}" = "--info" ] && exit 0
+exit 64
+BPF
+  chmod +x "$bin/bpftrace"
+fi
+EOF
+    chmod +x "$bin/apt-get"
+
+    if ! command -v bpftrace >/dev/null 2>&1; then
+      PATH="$bin:/usr/bin:/bin" \
+        RUNNER_ENVIRONMENT=github-hosted \
+        GITHUB_OUTPUT="$out" \
+        TELEMETRY_MODE=required \
+        bash "$ROOT/scripts/setup-telemetry.sh"
+
+      assert_eq "run-as-root=false" "$(cat "$out")" "root telemetry run-as-root"
+      assert_file_contains "$apt_log" "update"
+      assert_file_contains "$apt_log" "install --yes --no-install-recommends bpftrace"
+    fi
+  fi
+}
+
 run_case "plan-limier passes --plan-only and inputs" test_plan_limier_passes_plan_only_and_inputs
 run_case "plan-limier rejects old binaries without --plan-only" test_plan_limier_rejects_old_binary_without_plan_only
 run_case "plan-limier fetches missing PR commits including moved PR ref" test_plan_limier_fetches_missing_pr_commits_including_moved_pr_ref
@@ -953,6 +1045,7 @@ run_case "run-limier maps inputs and resolved SHAs" test_run_limier_maps_inputs_
 run_case "run-limier preserves CI environment under sudo" test_run_limier_preserves_required_ci_environment_under_sudo
 run_case "telemetry off skips host setup" test_setup_telemetry_off_skips_host_setup
 run_case "telemetry rejects unknown mode" test_setup_telemetry_rejects_unknown_mode
+run_case "telemetry required forwards docker env and supports root install" test_setup_telemetry_required_forwards_docker_env_and_handles_root
 run_case "install uses local binary override" test_install_limier_uses_local_binary_override
 run_case "install verifies release checksum manifest" test_install_limier_verifies_release_checksum_manifest
 run_case "install API fallback handles large payload without SIGPIPE" test_install_limier_api_fallback_handles_large_payload_without_sigpipe

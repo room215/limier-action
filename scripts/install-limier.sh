@@ -132,15 +132,15 @@ resolve_latest_version() {
   fi
   local api_response
   api_response="$(curl "${curl_args[@]}" https://api.github.com/repos/room215/limier/releases/latest)"
-  printf "%s\n" "$api_response" | awk '
-    match($0, /"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"/) {
+  awk '
+    !found && match($0, /"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"/) {
       s = substr($0, RSTART, RLENGTH)
       sub(/^"tag_name"[[:space:]]*:[[:space:]]*"/, "", s)
       sub(/"$/, "", s)
       print s
-      exit
+      found = 1
     }
-  '
+  ' <<<"$api_response"
 }
 
 verify_archive_checksum() {
