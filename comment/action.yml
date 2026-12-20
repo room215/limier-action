@@ -44,7 +44,7 @@ runs:
           const path = require('path');
 
           const root = process.env.LIMIER_ARTIFACT_PATH;
-          const marker = process.env.LIMIER_MARKER;
+          const marker = (process.env.LIMIER_MARKER || '').trim() || '<!-- limier-report -->';
           const prPath = path.join(root, 'pr.txt');
           const commentPath = path.join(root, 'comment.md');
 

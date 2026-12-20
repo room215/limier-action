@@ -60,7 +60,7 @@ Do not use `fail-on: ""` for this. An empty value falls back to the default `blo
 
 - Use `pull_request` only. Never use `pull_request_target`: it gives the run a write token and secrets, while Limier installs and runs untrusted package code. `limier ci github` explicitly refuses fork `pull_request_target` events (`rerun`).
 - Use GitHub-hosted runners. On a self-hosted runner, package code runs next to your runner, and the action can run Limier as root.
-- Limier reads `fixture`, `scenario`, and `rules` from the pull request checkout, and a `suppress` rule wins over a hard block. Keep project config under `.limier/` and protect it with `CODEOWNERS`. A change under `.limier/` gives at least `needs_review`, but the run still uses the changed config, so review every such `needs_review` by hand, or add `needs_review` to `fail-on`.
+- Limier reads `fixture` and `scenario` from the pull request checkout, while repo-local `rules` are loaded from the trusted base commit (`base.sha`) in `limier ci github` (falling back to `preset:default` with `needs_review` if absent on base). Keep project config under `.limier/` and protect it with `CODEOWNERS`. Changes under `.limier/` or explicit repo-local `fixture`/`scenario`/`rules` paths always record at least `needs_review`, so review every such `needs_review` by hand, or add `needs_review` to `fail-on`.
 - Limier `v0.4.1` and later reject scenarios that declare host `mounts` in `limier ci github`, and limit each review container's processes and memory.
 
 Read Limier's [detection limits](https://github.com/room215/limier/blob/main/docs/guide/understand-results.md#detection-limits) before you trust a `good_to_go` result.
@@ -184,7 +184,6 @@ on:
 
 permissions:
   actions: read
-  contents: read
   pull-requests: write
 
 jobs:

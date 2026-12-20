@@ -328,7 +328,7 @@ echo "  --plan-only"
 EOF
   chmod +x "$bin/limier"
 
-  for bad in 0 -1 abc 1.5 " 2"; do
+  for bad in 0 -1 abc 1.5 " 2" $'1\nfoo'; do
     if PATH="$bin:$PATH" OUTPUT_DIR="$tmp/out" MAX_UPDATES="$bad" \
       bash "$ROOT/scripts/plan-limier.sh" >/dev/null 2>"$err"; then
       fail "plan-limier accepted invalid max-updates=[$bad]"
@@ -362,19 +362,22 @@ echo "  --plan-only"
 EOF
   chmod +x "$bin/limier"
 
-  for bad_dir in "$tmp/symlink-out" "$tmp/symlink-out/sub" "$tmp/nested-out" "a/../b" "." "/"; do
+  for bad_dir in "$tmp/symlink-out" "$tmp/symlink-out/sub" "$tmp/nested-out" "a/../b" "." "/" "-out" "--reference=foo" $'out\ninjected'; do
     if PATH="$bin:$PATH" OUTPUT_DIR="$bad_dir" \
       bash "$ROOT/scripts/plan-limier.sh" >/dev/null 2>"$err"; then
       fail "plan-limier accepted unsafe OUTPUT_DIR=[$bad_dir]"
     fi
+    assert_file_contains "$err" "Refusing"
     if PATH="$bin:$PATH" OUTPUT_DIR="$bad_dir" \
       bash "$ROOT/scripts/run-limier.sh" >/dev/null 2>"$err"; then
       fail "run-limier accepted unsafe OUTPUT_DIR=[$bad_dir]"
     fi
+    assert_file_contains "$err" "Refusing"
     if OUTPUT_DIR="$bad_dir" \
       bash "$ROOT/scripts/write-fallback-rerun.sh" >/dev/null 2>"$err"; then
       fail "write-fallback-rerun accepted unsafe OUTPUT_DIR=[$bad_dir]"
     fi
+    assert_file_contains "$err" "Refusing"
   done
 
   assert_file_contains "$target/comment.md" "do not touch"
@@ -830,11 +833,204 @@ test_install_limier_rejects_non_tag_versions() {
   fi
   assert_file_contains "$err" "Unsupported Limier version"
 
+  if RUNNER_TEMP="$tmp/runner" LIMIER_VERSION=$'v0.5.0\n/../../evil' \
+    bash "$ROOT/scripts/install-limier.sh" >/dev/null 2>"$err"; then
+    fail "install accepted a multi-line version"
+  fi
+  assert_file_contains "$err" "Unsupported Limier version"
+
   if RUNNER_TEMP="$tmp/runner" LIMIER_VERSION="" \
     bash "$ROOT/scripts/install-limier.sh" >/dev/null 2>"$err"; then
     fail "install accepted an empty version"
   fi
   assert_file_contains "$err" "limier-version is empty"
+}
+
+test_write_fallback_rerun_rejects_multiline_pr_number_injection() {
+  local tmp out gh_out
+
+  tmp="$(mktemp -d "$TEST_TMP_ROOT/fallback-multiline.XXXXXX")"
+  out="$tmp/out"
+  gh_out="$tmp/github_output"
+
+  OUTPUT_DIR="$out" \
+    PULL_REQUEST_NUMBER=$'42\n,"injected":true' \
+    GITHUB_OUTPUT="$gh_out" \
+    bash "$ROOT/scripts/write-fallback-rerun.sh"
+
+  [ ! -e "$out/pr.txt" ] || fail "fallback wrote pr.txt for multi-line PULL_REQUEST_NUMBER"
+  assert_file_not_contains "$out/status.json" "injected"
+  assert_file_not_contains "$out/status.json" "pr_number"
+  if command -v jq >/dev/null 2>&1; then
+    jq -e '.status == "rerun" and .policy_exit_code == 2 and (has("pr_number") | not)' "$out/status.json" >/dev/null
+  fi
+}
+
+test_install_limier_api_fallback_handles_large_payload_without_sigpipe() {
+  local tmp platform version archive archive_path build_dir bin checksum manifest
+
+  tmp="$(mktemp -d "$TEST_TMP_ROOT/install-api-fallback.XXXXXX")"
+  platform="$(platform_suffix)"
+  version=v1.2.4
+  archive="limier_${version}_${platform}.tar.gz"
+  archive_path="$tmp/$archive"
+  build_dir="$tmp/build"
+  bin="$tmp/bin"
+  manifest="$tmp/SHA256SUMS"
+  mkdir -p "$build_dir" "$bin"
+
+  cat >"$build_dir/limier" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "${1:-}" = version ]; then
+  echo "limier test-api-fallback"
+  exit 0
+fi
+exit 64
+EOF
+  chmod +x "$build_dir/limier"
+  tar -C "$build_dir" -czf "$archive_path" limier
+  checksum="$(sha256_file "$archive_path")"
+  printf "%s  ./%s\n" "$checksum" "$archive" >"$manifest"
+
+  cat >"$bin/curl" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+out=""
+url=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    -H | -w | --retry | --retry-delay) shift 2 ;;
+    -*) shift ;;
+    *) url="$1"; shift ;;
+  esac
+done
+case "$url" in
+  https://github.com/room215/limier/releases/latest)
+    # Force API fallback.
+    exit 22
+    ;;
+  https://api.github.com/repos/room215/limier/releases/latest)
+    # Emit a large (>256KB) multi-line JSON response with two tag_name fields so
+    # `curl | sed | head -n 1` closes the pipe early and fails with SIGPIPE under pipefail.
+    printf '{\n  "tag_name": "v1.2.4",\n  "name": "v1.2.4",\n  "body": "first",\n'
+    printf '  "nested": {"tag_name": "v9.9.9"},\n  "padding": "'
+    head -c 300000 /dev/zero | tr '\0' 'a'
+    printf '"\n}\n'
+    ;;
+  https://github.com/room215/limier/releases/download/v1.2.4/SHA256SUMS)
+    cp "${FAKE_CHECKSUMS:?}" "$out"
+    ;;
+  https://github.com/room215/limier/releases/download/v1.2.4/*.tar.gz)
+    cp "${FAKE_ARCHIVE:?}" "$out"
+    ;;
+  *)
+    exit 22
+    ;;
+esac
+EOF
+  chmod +x "$bin/curl"
+
+  PATH="$bin:$PATH" \
+    RUNNER_TEMP="$tmp/runner" \
+    LIMIER_VERSION=latest \
+    LIMIER_REQUIRE_CHECKSUM=true \
+    FAKE_ARCHIVE="$archive_path" \
+    FAKE_CHECKSUMS="$manifest" \
+    bash "$ROOT/scripts/install-limier.sh" >"$tmp/stdout"
+
+  assert_file_contains "$tmp/stdout" "limier test-api-fallback"
+}
+
+test_setup_telemetry_required_forwards_docker_env_and_handles_root() {
+  if [ "$(uname -s)" != Linux ] || [ ! -f /sys/fs/cgroup/cgroup.controllers ]; then
+    return 0
+  fi
+
+  local tmp bin out docker_host_log docker_config_log apt_log
+  tmp="$(mktemp -d "$TEST_TMP_ROOT/telemetry-req.XXXXXX")"
+  bin="$tmp/bin"
+  out="$tmp/github_output"
+  docker_host_log="$tmp/docker_host"
+  docker_config_log="$tmp/docker_config"
+  apt_log="$tmp/apt_log"
+  mkdir -p "$bin"
+
+  cat >"$bin/docker" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "\${1:-}" = info ]; then
+  printf "%s\n" "\${DOCKER_HOST:-}" >"$docker_host_log"
+  printf "%s\n" "\${DOCKER_CONFIG:-}" >"$docker_config_log"
+  exit 0
+fi
+exit 64
+EOF
+  chmod +x "$bin/docker"
+
+  cat >"$bin/bpftrace" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+[ "${1:-}" = "--info" ] && exit 0
+exit 64
+EOF
+  chmod +x "$bin/bpftrace"
+
+  cat >"$bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+[ "${1:-}" = -n ] || exit 64
+shift
+if [ "${1:-}" = true ]; then
+  exit 0
+fi
+exec env -i PATH="$PATH" "$@"
+EOF
+  chmod +x "$bin/sudo"
+
+  if [ "${EUID:-$(id -u)}" -ne 0 ]; then
+    # Non-root with sudo forwards DOCKER_HOST and DOCKER_CONFIG.
+    PATH="$bin:$PATH" \
+      GITHUB_OUTPUT="$out" \
+      TELEMETRY_MODE=required \
+      DOCKER_HOST="unix:///custom/docker.sock" \
+      DOCKER_CONFIG="/tmp/custom-docker-cfg" \
+      bash "$ROOT/scripts/setup-telemetry.sh"
+
+    assert_eq "run-as-root=true" "$(cat "$out")" "required telemetry sudo run-as-root"
+    assert_eq "unix:///custom/docker.sock" "$(cat "$docker_host_log")" "setup-telemetry forwarded DOCKER_HOST"
+    assert_eq "/tmp/custom-docker-cfg" "$(cat "$docker_config_log")" "setup-telemetry forwarded DOCKER_CONFIG"
+  else
+    # Root runner (EUID=0) on github-hosted can install missing bpftrace via apt-get without sudo.
+    rm -f "$bin/bpftrace" "$out"
+    cat >"$bin/apt-get" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+printf "%s\n" "\$*" >>"$apt_log"
+if [ "\${1:-}" = install ]; then
+  cat >"$bin/bpftrace" <<'BPF'
+#!/usr/bin/env bash
+[ "\${1:-}" = "--info" ] && exit 0
+exit 64
+BPF
+  chmod +x "$bin/bpftrace"
+fi
+EOF
+    chmod +x "$bin/apt-get"
+
+    if ! command -v bpftrace >/dev/null 2>&1; then
+      PATH="$bin:/usr/bin:/bin" \
+        RUNNER_ENVIRONMENT=github-hosted \
+        GITHUB_OUTPUT="$out" \
+        TELEMETRY_MODE=required \
+        bash "$ROOT/scripts/setup-telemetry.sh"
+
+      assert_eq "run-as-root=false" "$(cat "$out")" "root telemetry run-as-root"
+      assert_file_contains "$apt_log" "update"
+      assert_file_contains "$apt_log" "install --yes --no-install-recommends bpftrace"
+    fi
+  fi
 }
 
 run_case "plan-limier passes --plan-only and inputs" test_plan_limier_passes_plan_only_and_inputs
@@ -844,12 +1040,15 @@ run_case "plan-limier rejects ambient ref overrides on PR events" test_plan_limi
 run_case "scripts reject invalid max-updates values" test_scripts_reject_invalid_max_updates
 run_case "scripts reject unsafe output-dir paths" test_scripts_reject_unsafe_output_dir
 run_case "write-fallback-rerun wipes stale outputs and writes pr.txt" test_write_fallback_rerun_wipes_stale_outputs_and_writes_pr_number
+run_case "write-fallback-rerun rejects multiline pr_number injection" test_write_fallback_rerun_rejects_multiline_pr_number_injection
 run_case "run-limier maps inputs and resolved SHAs" test_run_limier_maps_inputs_and_resolved_shas_to_cli_args
 run_case "run-limier preserves CI environment under sudo" test_run_limier_preserves_required_ci_environment_under_sudo
 run_case "telemetry off skips host setup" test_setup_telemetry_off_skips_host_setup
 run_case "telemetry rejects unknown mode" test_setup_telemetry_rejects_unknown_mode
+run_case "telemetry required forwards docker env and supports root install" test_setup_telemetry_required_forwards_docker_env_and_handles_root
 run_case "install uses local binary override" test_install_limier_uses_local_binary_override
 run_case "install verifies release checksum manifest" test_install_limier_verifies_release_checksum_manifest
+run_case "install API fallback handles large payload without SIGPIPE" test_install_limier_api_fallback_handles_large_payload_without_sigpipe
 run_case "install requires checksum by default" test_install_limier_requires_checksum_by_default
 run_case "install prefers pinned checksums" test_install_limier_prefers_pinned_checksums
 run_case "install rejects non-tag versions" test_install_limier_rejects_non_tag_versions

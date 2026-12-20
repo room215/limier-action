@@ -63,7 +63,7 @@ verify_expected_checksum() {
   local expected="$2"
   local actual expected_lc actual_lc
 
-  if ! printf "%s\n" "$expected" | grep -Eq '^[0-9a-fA-F]{64}$'; then
+  if [[ "$expected" == *$'\n'* || "$expected" == *$'\r'* || ! "$expected" =~ ^[0-9a-fA-F]{64}$ ]]; then
     die "Invalid Limier SHA-256 checksum: expected 64 hexadecimal characters"
   fi
 
@@ -130,9 +130,17 @@ resolve_latest_version() {
   if [ -n "${GITHUB_TOKEN:-}" ]; then
     curl_args+=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
   fi
-  curl "${curl_args[@]}" https://api.github.com/repos/room215/limier/releases/latest |
-    sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' |
-    head -n 1
+  local api_response
+  api_response="$(curl "${curl_args[@]}" https://api.github.com/repos/room215/limier/releases/latest)"
+  awk '
+    !found && match($0, /"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"/) {
+      s = substr($0, RSTART, RLENGTH)
+      sub(/^"tag_name"[[:space:]]*:[[:space:]]*"/, "", s)
+      sub(/"$/, "", s)
+      print s
+      found = 1
+    }
+  ' <<<"$api_response"
 }
 
 verify_archive_checksum() {
@@ -198,7 +206,7 @@ else
     die "Unable to resolve Limier release version"
   fi
   # The version becomes part of a file path and URLs, so allow tag characters only.
-  if ! printf "%s\n" "$version" | grep -Eq '^v[0-9A-Za-z._-]+$'; then
+  if [[ "$version" == *$'\n'* || "$version" == *$'\r'* || ! "$version" =~ ^v[0-9A-Za-z._-]+$ ]]; then
     die "Unsupported Limier version: $version"
   fi
 
@@ -225,7 +233,7 @@ else
   verify_archive_checksum "$tmp" "$archive" "$release_url" "$version" "$require_checksum"
 
   tar -xzf "$tmp" -C "$extract_dir"
-  if [ ! -f "$extract_dir/limier" ]; then
+  if [ ! -f "$extract_dir/limier" ] || [ -L "$extract_dir/limier" ]; then
     die "Downloaded Limier archive did not contain a limier binary at its root"
   fi
   install -m 0755 "$extract_dir/limier" "$tool_dir/limier"

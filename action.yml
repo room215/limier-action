@@ -118,7 +118,6 @@ runs:
         OUTPUT_DIR: ${{ inputs.output-dir }}
         FAIL_ON: ${{ inputs.fail-on }}
         TELEMETRY_MODE: ${{ inputs.telemetry-mode }}
-        GITHUB_EVENT_NAME: ${{ github.event_name }}
         PULL_REQUEST_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         PULL_REQUEST_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         PULL_REQUEST_NUMBER: ${{ github.event.pull_request.number }}
@@ -175,9 +174,10 @@ runs:
       env:
         LIMIER_OUTPUT_DIR: ${{ inputs.output-dir }}
       run: |
-        summary_path="${LIMIER_OUTPUT_DIR}/build-summary.md"
+        output_dir="${LIMIER_OUTPUT_DIR:-out/limier}"
+        summary_path="${output_dir}/build-summary.md"
         if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -f "$summary_path" ] && [ ! -L "$summary_path" ]; then
-          cat "$summary_path" >> "$GITHUB_STEP_SUMMARY"
+          cat -- "$summary_path" >> "$GITHUB_STEP_SUMMARY"
         fi
 
     - name: Upload Limier artifact
@@ -185,6 +185,6 @@ runs:
       uses: actions/upload-artifact@v4
       with:
         name: ${{ inputs.artifact-name }}
-        path: ${{ inputs.output-dir }}
+        path: ${{ inputs.output-dir || 'out/limier' }}
         if-no-files-found: warn
         retention-days: 14
