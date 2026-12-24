@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Check shell scripts
         run: |
           for f in scripts/*.sh tests/run.sh; do
@@ -30,7 +30,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Create fake Limier binary
         id: fake-limier
         shell: bash
@@ -437,7 +437,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: Prepare synthetic diff-first PR repositories
         id: repos
@@ -621,7 +621,7 @@ jobs:
           version: 1
           name: e2e block detection
           repeats: 2
-          image: node:22
+          image: node:26
           workdir: /workspace
           network:
             mode: default
@@ -707,7 +707,7 @@ jobs:
           version: 1
           name: e2e in-process exfil detection
           repeats: 2
-          image: node:22
+          image: node:26
           workdir: /workspace
           network:
             mode: default
