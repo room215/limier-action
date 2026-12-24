@@ -827,13 +827,13 @@ test_install_limier_rejects_non_tag_versions() {
   tmp="$(mktemp -d "$TEST_TMP_ROOT/install-bad-version.XXXXXX")"
   err="$tmp/stderr"
 
-  if RUNNER_TEMP="$tmp/runner" LIMIER_VERSION="../checksums/v0.5.0" \
+  if RUNNER_TEMP="$tmp/runner" LIMIER_VERSION="../checksums/v0.6.0" \
     bash "$ROOT/scripts/install-limier.sh" >/dev/null 2>"$err"; then
     fail "install accepted a version with a path in it"
   fi
   assert_file_contains "$err" "Unsupported Limier version"
 
-  if RUNNER_TEMP="$tmp/runner" LIMIER_VERSION=$'v0.5.0\n/../../evil' \
+  if RUNNER_TEMP="$tmp/runner" LIMIER_VERSION=$'v0.6.0\n/../../evil' \
     bash "$ROOT/scripts/install-limier.sh" >/dev/null 2>"$err"; then
     fail "install accepted a multi-line version"
   fi

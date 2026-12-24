@@ -40,7 +40,7 @@ jobs:
         uses: room215/limier-action@v2
 ```
 
-Pin the action reference to the major version you trust, or to a specific commit SHA for maximum reproducibility. `limier-action@v2` requires Limier `v0.5.0` or later (`--plan-only` diff-first contract) and installs a pinned Limier release by default (`v0.5.0`), so a new Limier release does not change your verdicts until you update the action or set `limier-version`.
+Pin the action reference to the major version you trust, or to a specific commit SHA for maximum reproducibility. `limier-action@v2` requires Limier `v0.5.0` or later (`--plan-only` diff-first contract) and installs a pinned Limier release by default (`v0.6.0`), so a new Limier release does not change your verdicts until you update the action or set `limier-version`.
 
 `timeout-minutes` stops a package that hangs from holding the runner for hours.
 
@@ -69,20 +69,20 @@ Read Limier's [detection limits](https://github.com/room215/limier/blob/main/doc
 
 For the default pinned version, the installer verifies the archive against the checksums that ship with this action in `checksums/`. A checksum file in the action repository proves where the binary came from, not only that the download is complete. For other versions, the installer uses the release's `SHA256SUMS` manifest.
 
-Use `limier-sha256` when you want to pin an explicit archive digest (for example, the SHA-256 of `limier_v0.5.0_linux_amd64.tar.gz`):
+Use `limier-sha256` when you want to pin an explicit archive digest (for example, the SHA-256 of `limier_v0.6.0_linux_amd64.tar.gz`):
 
 ```yaml
 - uses: room215/limier-action@v2
   with:
-    limier-version: "v0.5.0"
-    limier-sha256: "ed8a569838f10085b5e5da1f7c639e8f8f7f7d33ba4540c3bcd3b782888f38af"
+    limier-version: "v0.6.0"
+    limier-sha256: "f9a1854d923b75f3c9cff5064350ba9638be75189bcd16c85b072d785188fbce"
 ```
 
 `require-checksum` defaults to `"true"`, so installation fails unless the archive is verified either by `limier-sha256`, `checksums/<version>.SHA256SUMS`, or a checksum manifest attached to the Limier release. Set `require-checksum: "false"` only if you intentionally use a custom release without checksum manifests.
 
 ## Inputs
 
-- `limier-version`: Limier release tag (`v0.5.0` or later), or `latest`. Default: `v0.5.0`.
+- `limier-version`: Limier release tag (`v0.5.0` or later), or `latest`. Default: `v0.6.0`.
 - `limier-binary`: optional local Limier binary path, mainly for action development.
 - `limier-sha256`: optional expected SHA-256 checksum for the downloaded Limier release archive. For the default version, the checksums in `checksums/` are used.
 - `require-checksum`: fail installation unless the downloaded archive can be checksum-verified. Default: `true`.

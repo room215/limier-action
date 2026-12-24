@@ -5,7 +5,7 @@ inputs:
   limier-version:
     description: Limier release tag to install (v0.5.0 or later), or "latest". The default is pinned, and its archive checksums ship with this action.
     required: false
-    default: v0.5.0
+    default: v0.6.0
   limier-binary:
     description: Optional local Limier binary path, mainly for action development.
     required: false
